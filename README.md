@@ -46,7 +46,7 @@ Your app needs no SDK. Everything comes from the simulator's accessibility tree,
 - **Design Mode**: hover to see elements, then click one or drag a box over any area. Shift adds more to the selection, and one note covers them all; ↑ and ↓ walk to the parent element and back.
 - **Straight to your agent**: an MCP server with seven tools. In Claude Code, each annotation can land in a running session as you send it, an idle one included. Or copy every pending annotation as Markdown and paste it anywhere.
 - **A page laid out like Xcode's Device Hub**: the device drawn with Xcode's own DeviceKit artwork, hardware buttons that slide out on hover, and Simulator.app's shortcuts. Simulators can be created, started, renamed, reset and removed from the page.
-- **A hardware-encoded stream**: H.265 or H.264 from VideoToolbox, decoded by WebCodecs, at about 60 fps and 3–8 Mbit/s while scrolling. On Auto, the codec, resolution, bitrate and frame rate adapt to the browser and to what the connection carries.
+- **A hardware-encoded stream**: H.265 or H.264 from VideoToolbox (VA-API on Linux), decoded by WebCodecs, at about 60 fps and 3–8 Mbit/s while scrolling. On Auto, the codec, resolution, bitrate and frame rate adapt to the browser and to what the connection carries.
 - **iPhone Duo in 3D**: Xcode 27.1's foldable, drawn with Apple's own model and posed by its hinge, with Device Hub's pose picker and a hinge slider. Design Mode works on the bent screen too.
 - **An optional SDK** for apps you build: exact selections, and the file and line each tagged view comes from.
 
@@ -80,16 +80,17 @@ The page opens on http://localhost:38470. Pick a simulator on the left; one that
 
 ### Linux
 
-On x86-64 Linux, SimAgentation drives [x86Sim](https://github.com/x86sim/x86sim) phones, which run Apple's iOS simulator runtime without a Mac, instead of Xcode's simulators. Set up a phone with [agent-sim](https://github.com/Developing-Gamer/agent-sim) first (`agent-sim setup`), then build from source as above with [Swift 6](https://www.swift.org/install/linux/) and libjpeg-turbo's TurboJPEG library:
+On x86-64 Linux, SimAgentation drives [x86Sim](https://github.com/x86sim/x86sim) phones, which run Apple's iOS simulator runtime without a Mac, instead of Xcode's simulators. Set up a phone with [agent-sim](https://github.com/Developing-Gamer/agent-sim) first (`agent-sim setup`), then build from source as above with [Swift 6](https://www.swift.org/install/linux/), libjpeg-turbo's TurboJPEG library and FFmpeg's encoding libraries:
 
 ```sh
-sudo apt install libturbojpeg0   # Fedora: sudo dnf install turbojpeg
+sudo apt install libturbojpeg0 libavcodec-dev libavutil-dev libswscale-dev
+# Fedora: sudo dnf install turbojpeg ffmpeg-free-devel
 pnpm install
 pnpm build
 pnpm start
 ```
 
-Every phone agent-sim knows is listed, and **Start** boots one with `agent-sim up`. The screen streams as JPEG from the phone's frame buffer, touches, keys and buttons go to its HID socket, and Design Mode reads the accessibility tree through `agent-sim snapshot`. Phones are added, renamed and removed with agent-sim, not from the page; text size and iPhone Duo are macOS only.
+Every phone agent-sim knows is listed, and **Start** boots one with `agent-sim up`. The screen streams from the phone's frame buffer as H.265 or H.264, encoded on the GPU through VA-API when it has an encoder and with x265 or x264 when it doesn't, or as JPEG. Touches, keys and buttons go to its HID socket, and Design Mode reads the accessibility tree through `agent-sim snapshot`. Phones are added, renamed and removed with agent-sim, not from the page; text size and iPhone Duo are macOS only.
 
 Behind a reverse proxy on another origin, such as `https://sim.example.com`, list it in `SIM_AGENTATION_ORIGINS` so the host accepts the page from there.
 
@@ -260,6 +261,8 @@ When the app in front has the SDK, parents come from the real view and layer tre
 | `AGENT_SIM` | `agent-sim` on the `PATH` (Linux) |
 | `X86SIM_DATA` | `~/.local/share/x86sim`, where x86Sim keeps its phones (Linux) |
 | `SIM_AGENTATION_TURBOJPEG` | `libturbojpeg.so.0` from the system's library path (Linux) |
+| `SIM_AGENTATION_VAAPI` | `1`; `0` encodes video on the CPU (Linux) |
+| `SIM_AGENTATION_VAAPI_DEVICE` | the first render node, such as `/dev/dri/renderD128` (Linux) |
 
 Rendered device chrome is cached in `~/Library/Caches/sim-agentation` (`~/.cache/sim-agentation` on Linux).
 
