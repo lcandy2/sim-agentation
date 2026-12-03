@@ -24,7 +24,7 @@ public final class HIDInput: @unchecked Sendable {
     private var socket: HIDSocket?
     // A wheel becomes a drag: one finger held while deltas come in, lifted
     // once they stop (see `scroll`).
-    private var scrollPoint: (x: Double, y: Double)?
+    private var wheel = WheelDrag()
     private var scrollLift: DispatchWorkItem?
     private let scrollQueue = DispatchQueue(label: "sim-agentation.scroll")
 
@@ -94,37 +94,43 @@ public final class HIDInput: @unchecked Sendable {
 
     /// A wheel or two-finger scroll, in points. A phone has no wheel (an
     /// iPad's pointer has; see x86Sim's `pointer scroll`), so the deltas move
-    /// a finger held at the middle of the screen, as dragging the content
-    /// would, and lift it 120 ms after the last one.
+    /// one finger dragging the content (see `WheelDrag`), put down under
+    /// `start` and lifted 90 ms after the last one.
     @discardableResult
-    public func scroll(dx: Double, dy: Double) -> Bool {
-        // The page nudges a new stream with a scroll of nothing; as a drag
-        // that would be a tap in the middle of the screen.
+    public func scroll(dx: Double, dy: Double, at start: CGPoint? = nil, size given: CGSize? = nil) -> Bool {
         if dx == 0 && dy == 0 { return true }
-        guard let phone = X86Sim.phone(udid: udid) else { return false }
-        let size = CGSize(width: phone.pointWidth, height: phone.pointHeight)
+        let size: CGSize
+        if let given, given.width > 0, given.height > 0 {
+            size = given
+        } else {
+            guard let phone = X86Sim.phone(udid: udid) else { return false }
+            size = CGSize(width: phone.pointWidth, height: phone.pointHeight)
+        }
         return scrollQueue.sync {
             scrollLift?.cancel()
-            var ok = true
-            if scrollPoint == nil {
-                scrollPoint = (size.width / 2, size.height / 2)
-                ok = send("touch down \(Self.fraction(CGPoint(x: size.width / 2, y: size.height / 2), size))")
-            }
-            var p = scrollPoint!
-            // Content follows the finger: scrolling down drags it up.
-            p.x = min(size.width - 1, max(1, p.x - dx))
-            p.y = min(size.height - 1, max(1, p.y - dy))
-            scrollPoint = p
-            ok = send("touch move \(Self.fraction(CGPoint(x: p.x, y: p.y), size))") && ok
+            let ok = fingerSteps(wheel.add(dx: dx, dy: dy, at: start, size: size))
             let lift = DispatchWorkItem { [weak self] in
-                guard let self, let p = self.scrollPoint else { return }
-                self.scrollPoint = nil
-                _ = self.send("touch up \(Self.fraction(CGPoint(x: p.x, y: p.y), size))")
+                guard let self else { return }
+                _ = self.fingerSteps(self.wheel.lift())
             }
             scrollLift = lift
-            scrollQueue.asyncAfter(deadline: .now() + 0.12, execute: lift)
+            scrollQueue.asyncAfter(deadline: .now() + 0.09, execute: lift)
             return ok
         }
+    }
+
+    /// Runs on `scrollQueue`.
+    private func fingerSteps(_ steps: [WheelDrag.Step]) -> Bool {
+        var ok = true
+        for step in steps {
+            let line = switch step {
+            case .down(let p): "touch down \(Self.fraction(p, wheel.size))"
+            case .move(let p): "touch move \(Self.fraction(p, wheel.size))"
+            case .up(let p): "touch up \(Self.fraction(p, wheel.size))"
+            }
+            ok = send(line) && ok
+        }
+        return ok
     }
 
     // MARK: - buttons and keys
