@@ -34,6 +34,7 @@ export const ui = $state({
   message: null,      // replaces the device, e.g. when there's no artwork
   mode: 'interact',
   frozen: false,
+  freezing: false, // a still and tree on the way (Design Mode's refresh waits)
   sdkAvailable: false,
   sdkEnabled: storage.get('sdk') !== 'off',
   status: '',
@@ -720,7 +721,7 @@ const SHORTCUTS = {
   'meta+Minus': () => zoomOut(),
 };
 
-/** Window-level shortcuts: Simulator.app's and zoom, modes, Esc, ↑/↓ parent, S for SDK. */
+/** Window-level shortcuts: Simulator.app's and zoom, modes, Esc, ↑/↓ parent, S for SDK, R to refresh. */
 export function onWindowKey(e) {
   if (e.target.closest?.('.composer')) return;
   const shortcut = SHORTCUTS[combo(e)];
@@ -745,6 +746,7 @@ export function onWindowKey(e) {
   if (ui.mode === 'interact' && document.activeElement === rt.overlay) return;
   if (e.target.matches?.('input, textarea')) return;
   if (e.key === 's' && ui.mode === 'annotate') toggleSdk();
+  if (e.key === 'r' && ui.mode === 'annotate' && !e.metaKey && !e.ctrlKey && !e.altKey) refreshDesign();
   if (e.key === 'a') setMode('annotate');
   if (e.key === 'i') setMode('interact');
 }
@@ -944,23 +946,49 @@ export async function setMode(mode) {
 }
 
 /**
+ * Design Mode on the simulator as it is now, after it was changed there: a
+ * new still and tree. The annotations stay; a selection or note on the old
+ * still goes with it, as on leaving Design Mode.
+ */
+export async function refreshDesign() {
+  if (ui.mode !== 'annotate' || !rt.frozen || ui.freezing) return;
+  closeComposer();
+  await freeze({ refresh: true });
+  if (!ui.draft) rt.overlay?.focus();
+}
+
+let freezing = 0;
+
+async function freeze(options) {
+  freezing++;
+  ui.freezing = true;
+  try {
+    await freezeNow(options);
+  } finally {
+    ui.freezing = --freezing > 0;
+  }
+}
+
+/**
  * Holds the screen as it is now for Design Mode: the frame on screen at
  * once, then the accessibility tree and SDK data, the pixel regions warmed
- * while those requests are out.
+ * while those requests are out. A refresh takes the host's still, not a
+ * frame that may be behind, and holds the old still until the new one.
  */
-async function freeze() {
+async function freezeNow({ refresh = false } = {}) {
   const was3D = is3D();
   const data = Promise.all([
     fetchTree(),
     fetch('/api/sdk').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null),
   ]);
   // Freeze a copy: video frames belong to the decoder and must be closed soon.
-  const source = rt.frame;
-  rt.frame = null;
+  const source = refresh ? null : rt.frame;
+  if (source) rt.frame = null;
   // A 3D frame is the book, not the screen: freeze the screen itself.
-  const bitmap = was3D ? await requestStill() : await createImageBitmap(source);
-  source.close?.();
+  const bitmap = was3D || !source ? await requestStill() : await createImageBitmap(source);
+  source?.close?.();
   if (!bitmap) {
+    if (refresh) return flashStatus("Couldn't refresh the screen");
     ui.mode = 'interact';
     syncView();
     setStatus(ui.live ? '' : 'Connecting…');
@@ -968,8 +996,9 @@ async function freeze() {
   }
   // A stream below full resolution blurs small things together (a ring of
   // dots, a word and its icon), so ask for the screen at full size too.
-  const still = !was3D && bitmap.width < devicePixels().width ? requestStill() : Promise.resolve(null);
+  const still = source && !was3D && bitmap.width < devicePixels().width ? requestStill() : Promise.resolve(null);
   if (ui.mode !== 'annotate' || folding) return bitmap.close(); // left annotate mode, or folding again, meanwhile
+  if (refresh) release();
   const f = (rt.frozen = {
     bitmap,
     tree: null,
@@ -981,7 +1010,7 @@ async function freeze() {
   });
   if (!is3D()) paint(bitmap);
   ui.frozen = true;
-  setStatus('Freezing…');
+  setStatus(refresh ? 'Refreshing…' : 'Freezing…');
   await new Promise(requestAnimationFrame); // let the frozen frame paint first
   f.pixels = sampler(bitmap, f.points.width, f.points.height);
   warm(f.pixels);
@@ -1047,13 +1076,18 @@ function withinCover(tree, cover) {
 
 /** Lets the screen go live again, Design Mode's boxes and markers cleared. */
 function thaw() {
+  release();
+  send({ type: 'snapshot' });
+}
+
+/** Drops the frozen still, and the boxes and markers drawn on it. */
+function release() {
   rt.frozen?.bitmap.close?.();
   rt.frozen = null;
   ui.frozen = false;
   ui.sdkAvailable = false;
   clearLayer('.hl, .hl-label, .sel, .marker');
   rt.hover = null;
-  send({ type: 'snapshot' });
 }
 
 /** SDK on/off, to compare exact view data with the pixel fallback on the same frame. */
