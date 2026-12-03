@@ -929,11 +929,11 @@ export async function setMode(mode) {
   syncView(); // in 3D, the host holds the screen while annotating
 
   if (mode === 'annotate') {
-    // Design Mode's annotations show in the inspector: its tab, and the
-    // inspector itself unless a narrow window put it away (not saved).
+    // Design Mode's annotations show in the inspector's Annotations tab.
+    // The inspector stays as it was: open, it turns to that tab; closed, it
+    // opens on it next time.
     ui.panels.tab = 'annotations';
     storage.set('inspector-tab', 'annotations');
-    if (!ui.panels.inspector && !crowdedOut.inspector) showPanel('inspector', true);
     await freeze();
   } else {
     thaw();
