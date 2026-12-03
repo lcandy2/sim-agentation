@@ -52,7 +52,7 @@ Your app needs no SDK. Everything comes from the simulator's accessibility tree,
 
 ## Getting started
 
-You need macOS on Apple Silicon with Xcode 26 (27.1 for iPhone Duo). [SETUP.md](SETUP.md) walks an agent through everything below; the prompt at the top of this page hands it over.
+You need macOS on Apple Silicon with Xcode 26 (27.1 for iPhone Duo), or x86-64 Linux with [x86Sim](#linux). [SETUP.md](SETUP.md) walks an agent through everything below; the prompt at the top of this page hands it over.
 
 With an agent, the [plugin](#connect-an-agent) is all you need: it brings SimAgentation along. On its own, install it with Homebrew:
 
@@ -77,6 +77,21 @@ The page opens on http://localhost:38470. Pick a simulator on the left; one that
 
 > [!TIP]
 > While `pnpm start` runs, `pnpm dev` adds hot reload: the page on 38470 loads the UI from the Vite dev server on 38472, so edits show up without a reload.
+
+### Linux
+
+On x86-64 Linux, SimAgentation drives [x86Sim](https://github.com/x86sim/x86sim) phones, which run Apple's iOS simulator runtime without a Mac, instead of Xcode's simulators. Set up a phone with [agent-sim](https://github.com/Developing-Gamer/agent-sim) first (`agent-sim setup`), then build from source as above with [Swift 6](https://www.swift.org/install/linux/) and libjpeg-turbo's TurboJPEG library:
+
+```sh
+sudo apt install libturbojpeg0   # Fedora: sudo dnf install turbojpeg
+pnpm install
+pnpm build
+pnpm start
+```
+
+Every phone agent-sim knows is listed, and **Start** boots one with `agent-sim up`. The screen streams as JPEG from the phone's frame buffer, touches, keys and buttons go to its HID socket, and Design Mode reads the accessibility tree through `agent-sim snapshot`. Phones are added, renamed and removed with agent-sim, not from the page; text size and iPhone Duo are macOS only.
+
+Behind a reverse proxy on another origin, such as `https://sim.example.com`, list it in `SIM_AGENTATION_ORIGINS` so the host accepts the page from there.
 
 ## Using it
 
@@ -241,8 +256,12 @@ When the app in front has the SDK, parents come from the real view and layer tre
 | `SIM_AGENTATION_HOME` | `sim-agentation` in the temporary directory: annotations and their screenshots, kept through a restart of the host but not of the Mac |
 | `SIM_AGENTATION_WEB` | the repo's `app/web/` directory (the UI) |
 | `SIM_AGENTATION_SDK_URL` | `http://127.0.0.1:38471` |
+| `SIM_AGENTATION_ORIGINS` | none: more origins the page may load from, comma separated, for a reverse proxy |
+| `AGENT_SIM` | `agent-sim` on the `PATH` (Linux) |
+| `X86SIM_DATA` | `~/.local/share/x86sim`, where x86Sim keeps its phones (Linux) |
+| `SIM_AGENTATION_TURBOJPEG` | `libturbojpeg.so.0` from the system's library path (Linux) |
 
-Rendered device chrome is cached in `~/Library/Caches/sim-agentation`.
+Rendered device chrome is cached in `~/Library/Caches/sim-agentation` (`~/.cache/sim-agentation` on Linux).
 
 ## How it's built
 
@@ -252,6 +271,7 @@ One Swift binary, built from `app/host/`, runs everything. It serves the page an
 |---|---|
 | [`app/host/Sources/sim-agentation`](app/host/Sources/sim-agentation) | The server, the MCP server, stream sessions, iPhone Duo and its 3D scene |
 | [`app/host/Sources/SimBridge`](app/host/Sources/SimBridge) | The simulator bridge: screen capture, encoding, input, accessibility |
+| [`app/host/Sources/SimBridge/Linux`](app/host/Sources/SimBridge/Linux), [`app/host/Sources/sim-agentation/Linux`](app/host/Sources/sim-agentation/Linux) | The same types over x86Sim phones, built in place of the macOS-only sources on Linux |
 | [`app/host/Guest/HingeControl`](app/host/Guest/HingeControl) | The helper that runs inside the simulator for iPhone Duo |
 | [`app/web/src`](app/web/src) | The Svelte UI, built by Vite into `app/web/dist` |
 | [`Sources/SimAgentationPlus`](Sources/SimAgentationPlus) | The optional in-app SDK, packaged by the root [`Package.swift`](Package.swift) |

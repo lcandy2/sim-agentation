@@ -36,6 +36,15 @@ jobs:
           name: sim-agentation-macos-arm64
           path: dist/*.tar.gz
 
+  linux:
+    name: Host on Linux (x86Sim)
+    runs-on: ubuntu-24.04
+    container: swift:6.4-noble
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift build --package-path app/host
+      - run: app/host/.build/debug/sim-agentation version
+
   sdk:
     name: SDK on every platform, and the demo app
     runs-on: macos-26
