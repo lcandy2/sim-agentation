@@ -90,7 +90,7 @@ Behind a reverse proxy on another origin, such as `https://sim.example.com`, lis
 
 The page follows Xcode's Device Hub. The simulators sit on the left, with **+** to create one and a filter for all, running, iPhone and iPad. The device is in the middle, with Home, screenshot, screen recording (MP4) and rotate below it. The inspector on the right has two tabs: device info with the stream's settings, and your annotations. **…** holds everything else, from shutting down, renaming or resetting the simulator to Simulator.app's Device and Features menus.
 
-In **Interact** mode you use the app: click and drag to touch, scroll with the wheel, type with the keyboard. A narrow window puts the device list away first, then the inspector, and brings them back when it widens.
+In **Interact** mode you use the app: click and drag to touch, scroll with the wheel or trackpad (a finger drags the content under the pointer), type with the keyboard. A narrow window puts the device list away first, then the inspector, and brings them back when it widens.
 
 ### Design Mode
 
