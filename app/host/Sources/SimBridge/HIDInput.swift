@@ -28,6 +28,12 @@ public final class HIDInput: @unchecked Sendable {
     private var client: AnyObject?
     private var touchId: UInt32 = 0
     private var activeTouch: UInt32?
+    // A wheel becomes a drag: one finger held while deltas come in, lifted
+    // once they stop (see `scroll`).
+    private var wheel = WheelDrag()
+    private var wheelTouch: UInt32 = 0
+    private var scrollLift: DispatchWorkItem?
+    private let scrollQueue = DispatchQueue(label: "sim-agentation.scroll")
 
     /// The built-in digitizer slot every phone and tablet screen answers on:
     /// the last built-in panel created, which on a one-screen device is the
@@ -108,11 +114,46 @@ public final class HIDInput: @unchecked Sendable {
         return false
     }
 
+    /// A wheel or two-finger scroll, in points, as one finger dragging the
+    /// content (see `WheelDrag`), put down under `start` and lifted 90 ms
+    /// after the last delta. Indigo's own scroll event crashed backboardd on
+    /// iOS 26.5 (`-[SimHIDVirtualServiceManager serviceForIndigoHIDData:]`);
+    /// a finger works on every runtime.
     @discardableResult
-    public func scroll(dx: Double, dy: Double) -> Bool {
-        guard let c = warm(), let scroll = Symbols.shared.scroll, let msg = scroll(target, dx, dy, 0) else { return false }
-        Self.send(msg, to: c)
-        return true
+    public func scroll(dx: Double, dy: Double, at start: CGPoint? = nil, size given: CGSize? = nil) -> Bool {
+        guard dx != 0 || dy != 0, let c = warm() else { return dx == 0 && dy == 0 }
+        // Without the screen's size, a common phone's.
+        let size = given.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? CGSize(width: 393, height: 852)
+        let target = self.target
+        return scrollQueue.sync {
+            scrollLift?.cancel()
+            let ok = fingerSteps(wheel.add(dx: dx, dy: dy, at: start, size: size), target: target, on: c)
+            let lift = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                _ = self.fingerSteps(self.wheel.lift(), target: target, on: c)
+            }
+            scrollLift = lift
+            scrollQueue.asyncAfter(deadline: .now() + 0.09, execute: lift)
+            return ok
+        }
+    }
+
+    /// Runs on `scrollQueue`.
+    private func fingerSteps(_ steps: [WheelDrag.Step], target: UInt32, on c: AnyObject) -> Bool {
+        var ok = true
+        for step in steps {
+            let size = wheel.size
+            switch step {
+            case .down(let p):
+                wheelTouch = nextTouchId()
+                ok = Digitizer.send(normalized(p, size), id: wheelTouch, phase: .down, edge: nil, target: target, to: c) && ok
+            case .move(let p):
+                ok = Digitizer.send(normalized(p, size), id: wheelTouch, phase: .move, edge: nil, target: target, to: c) && ok
+            case .up(let p):
+                ok = Digitizer.send(normalized(p, size), id: wheelTouch, phase: .up, edge: nil, target: target, to: c) && ok
+            }
+        }
+        return ok
     }
 
     // MARK: - buttons and keys
@@ -268,7 +309,6 @@ private final class Symbols: @unchecked Sendable {
     typealias Mouse = @convention(c) (UnsafePointer<CGPoint>, UnsafePointer<CGPoint>?, UInt32, UInt32, UInt32, Double, Double, Double, Double) -> UnsafeMutableRawPointer?
     typealias Button = @convention(c) (UInt32, UInt32, UInt32) -> UnsafeMutableRawPointer?
     typealias HIDArbitrary = @convention(c) (UInt32, UInt32, UInt32, UInt32) -> UnsafeMutableRawPointer?
-    typealias Scroll = @convention(c) (UInt32, Double, Double, Double) -> UnsafeMutableRawPointer?
     typealias Service = @convention(c) () -> UnsafeMutableRawPointer?
     typealias CreateDigitizer = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, UInt32, UInt32, Double, Double, Double, Double, Double, Bool, Bool, UInt32) -> Unmanaged<CFTypeRef>?
     typealias CreateFinger = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, Double, Double, Double, Double, Double, Bool, Bool, UInt32) -> Unmanaged<CFTypeRef>?
@@ -278,7 +318,6 @@ private final class Symbols: @unchecked Sendable {
     let mouse: Mouse?
     let button: Button?
     let hidArbitrary: HIDArbitrary?
-    let scroll: Scroll?
     let createPointerService: Service?
     let createMouseService: Service?
     let removePointerService: Service?
@@ -296,7 +335,6 @@ private final class Symbols: @unchecked Sendable {
         mouse = sym(kit, "IndigoHIDMessageForMouseNSEvent", Mouse.self)
         button = sym(kit, "IndigoHIDMessageForButton", Button.self)
         hidArbitrary = sym(kit, "IndigoHIDMessageForHIDArbitrary", HIDArbitrary.self)
-        scroll = sym(kit, "IndigoHIDMessageForScrollEvent", Scroll.self)
         createPointerService = sym(kit, "IndigoHIDMessageToCreatePointerService", Service.self)
         createMouseService = sym(kit, "IndigoHIDMessageToCreateMouseService", Service.self)
         removePointerService = sym(kit, "IndigoHIDMessageToRemovePointerService", Service.self)

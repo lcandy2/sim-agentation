@@ -688,7 +688,9 @@ final class DeviceSession: @unchecked Sendable {
             let phase = TouchPhase(rawValue: String(type.dropFirst("touch2-".count)))!
             if let a = point("x1", "y1"), let b = point("x2", "y2") { input.touch2(phase, first: a, second: b, size: size) }
         case "scroll":
-            input.scroll(dx: num("deltaX") ?? 0, dy: num("deltaY") ?? 0)
+            // The finger goes down under the pointer when the page says where.
+            let given = num("width") != nil && num("height") != nil ? size : nil
+            input.scroll(dx: num("deltaX") ?? 0, dy: num("deltaY") ?? 0, at: point("x", "y"), size: given)
         case "button":
             guard let name = msg["button"] as? String, let button = HardwareButton(rawValue: name) else { return }
             let hold = num("duration") ?? 0

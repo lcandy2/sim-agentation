@@ -201,8 +201,8 @@ function connect(udid) {
     syncView();
     ws.send(JSON.stringify({ type: 'snapshot' }));
     ws.send(JSON.stringify({ type: 'orientation', orientation: ui.orientation, sync: true }));
-    // Nudge with a harmless scroll so an idle screen still emits a frame.
-    setTimeout(() => !rt.frame && send({ type: 'scroll', deltaX: 0, deltaY: 0 }), 600);
+    // Ask again if an idle screen hasn't sent a frame yet.
+    setTimeout(() => !rt.frame && send({ type: 'snapshot' }), 600);
     // Once video arrives, a working decoder shows something within moments
     // (the host re-encodes even a still screen 60 times a second). No video
     // at all, as while a simulator boots, is the host's to report.
@@ -652,6 +652,21 @@ export function onPointerUp(e) {
 
 let pinchFrame = 0;
 
+/** A wheel's deltas in device points, so the content moves as far as the
+ *  wheel moved it on the page (a line as Chrome's 40 px step). */
+function wheelDelta(e) {
+  const shown = rt.overlay.clientWidth;
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? rt.overlay.clientHeight : 1;
+  const scale = is3D() || !shown ? 1 : ui.chrome.screen.width / shown;
+  return { deltaX: e.deltaX * unit * scale, deltaY: e.deltaY * unit * scale };
+}
+
+/** Where a scroll's finger goes down: under the pointer, if it's on the screen. */
+function wheelAt(e) {
+  const { inside, ...point } = inputPoint(e);
+  return inside ? point : { width: point.width, height: point.height };
+}
+
 export function onWheel(e) {
   e.preventDefault();
   if (is3D() && e.ctrlKey) {
@@ -660,7 +675,7 @@ export function onWheel(e) {
     if (!pinchFrame) pinchFrame = requestAnimationFrame(() => ((pinchFrame = 0), syncView()));
     return;
   }
-  if (ui.mode === 'interact') send({ type: 'scroll', deltaX: e.deltaX, deltaY: e.deltaY });
+  if (ui.mode === 'interact') send({ type: 'scroll', ...wheelDelta(e), ...wheelAt(e) });
   else if (Math.abs(e.deltaY) > 2) changeLevel(e.deltaY < 0 ? 1 : -1);
 }
 
