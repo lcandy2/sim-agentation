@@ -1,7 +1,7 @@
 <script>
   import {
     ui, setMode, setZoom, zoomIn, zoomOut, isFit, togglePanel, toggleFocus,
-    copyPending, clearDone, saveScreenshot, pressButton, pressAppSwitcher, pressHome,
+    copyPending, clearDone, refreshDesign, saveScreenshot, pressButton, pressAppSwitcher, pressHome,
     startDevice, shutdownDevice, restartDevice, copyScreen, toggleRecording, rotateBy, feature,
   } from '../lib/app.svelte.js';
   import { icon } from '../lib/icons.js';
@@ -69,6 +69,7 @@
       [
         { label: 'Interact', icon: 'pointer', run: () => setMode('interact'), disabled: off, keys: 'KeyI' },
         { label: ui.mode === 'annotate' ? 'Leave Design Mode' : 'Design Mode', icon: 'annotate', run: () => setMode(ui.mode === 'annotate' ? 'interact' : 'annotate'), disabled: off, keys: 'shift+meta+KeyD' },
+        ...(ui.mode === 'annotate' ? [{ label: 'Refresh Screen', icon: 'refresh', run: refreshDesign, disabled: off || ui.freezing, keys: 'KeyR' }] : []),
       ],
       [
         { label: 'Zoom In', icon: 'zoom-in', run: zoomIn, keys: 'meta+Equal' },
@@ -119,6 +120,18 @@
         onclick={() => setMode(ui.mode === 'annotate' ? 'interact' : 'annotate')}
       >{@html icon('annotate')}<span class="mode-label"><span>Design</span></span></button>
     </div>
+    {#if ui.mode === 'annotate'}
+      <div class="pill">
+        <button
+          id="design-refresh"
+          class="icon-btn"
+          title="Refresh the screen (R)"
+          data-icon="refresh"
+          disabled={!ui.running || ui.freezing}
+          onclick={refreshDesign}
+        >{@html icon('refresh')}</button>
+      </div>
+    {/if}
     <div class="pill" role="group" aria-label="Zoom">
       <button id="zoom-out" class="icon-btn" title="Zoom out (⌘−)" data-icon="zoom-out" onclick={zoomOut}>{@html icon('zoom-out')}</button>
       <button

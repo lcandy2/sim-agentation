@@ -100,6 +100,8 @@ In **Interact** mode you use the app: click and drag to touch, scroll with the w
 4. Write what should change and press Return (⇧Return for a new line). The annotation shows up in the inspector, numbered on the screen. Click its number to open it again and change the note, or pick something else for it.
 5. Press Esc to drop the selection, and again to go back to the live screen.
 
+Changed something in the simulator itself? Press `R` or click the refresh button to freeze the screen as it is now and load its tree again, without leaving Design Mode. The annotations stay; a selection or unsent note on the old screen goes.
+
 Rotated devices work too, and the screenshots go to the agent upright. Click **Copy** in the annotations tab to put every pending annotation on the clipboard as Markdown, for an agent without MCP.
 
 ### Shortcuts
@@ -109,6 +111,7 @@ Rotated devices work too, and the screenshots go to the agent upright. Click **C
 | ⇧⌘D | Design Mode, in and out |
 | `A`, `I` | Design Mode, Interact |
 | ↑ ↓ | The parent element, and back (Design Mode) |
+| `R` | Refresh the frozen screen (Design Mode) |
 | ↩ | Add the note (⇧↩: a new line) |
 | Esc | Drop the selection, then leave Design Mode |
 | `S` | Compare the SDK's view tree with the pixel fallback |
