@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+private let streamSocket = Int32(SOCK_STREAM.rawValue)
+#else
+private let streamSocket = SOCK_STREAM
+#endif
 
 // Plain BSD sockets driven by dispatch sources. Network.framework's listener
 // can't bind a port that still has connections in TIME_WAIT, whatever
@@ -16,12 +22,14 @@ final class Listener: @unchecked Sendable {
     private let source: DispatchSourceRead
 
     init(port: UInt16, queue: DispatchQueue, accept: @escaping @Sendable (Connection) -> Void) throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamSocket, 0)
         guard fd >= 0 else { throw SocketError(code: errno) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()
+        #if !os(Linux)
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = port.bigEndian
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
@@ -38,7 +46,7 @@ final class Listener: @unchecked Sendable {
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler {
             while true {
-                let client = Darwin.accept(fd, nil, nil)
+                let client = acceptConnection(fd)
                 guard client >= 0 else { break }
                 accept(Connection(fd: client, queue: queue))
             }
@@ -65,8 +73,13 @@ final class Connection: @unchecked Sendable {
     init(fd: Int32, queue: DispatchQueue) {
         self.fd = fd
         self.queue = queue
+        #if os(Linux)
+        // Linux has no SO_NOSIGPIPE: a write to a closed peer must fail, not kill us.
+        signal(SIGPIPE, SIG_IGN)
+        #else
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         writer = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
@@ -106,8 +119,12 @@ final class Connection: @unchecked Sendable {
     /// grows; on this Mac it drains as fast as it fills.
     var kernelQueued: Int {
         var count: Int32 = 0
+        #if os(Linux)
+        return ioctl(fd, UInt(TIOCOUTQ), &count) == 0 ? Int(count) : 0
+        #else
         var length = socklen_t(MemoryLayout<Int32>.size)
         return getsockopt(fd, SOL_SOCKET, SO_NWRITE, &count, &length) == 0 ? Int(count) : 0
+        #endif
     }
 
     /// Closes after whatever was already handed to the kernel is sent.
@@ -173,4 +190,13 @@ final class Connection: @unchecked Sendable {
         }
         if writing && !closed { writing = false; writer.suspend() }
     }
+}
+
+/// accept(2), which the platform module names differently.
+private func acceptConnection(_ fd: Int32) -> Int32 {
+    #if os(Linux)
+    Glibc.accept(fd, nil, nil)
+    #else
+    Darwin.accept(fd, nil, nil)
+    #endif
 }

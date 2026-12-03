@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// A small HTTP/1.1 server with WebSocket upgrade. Loopback only. One request per connection (`Connection: close`), which
@@ -209,7 +208,7 @@ final class HTTPServer: @unchecked Sendable {
                 send(.text("upgrade failed", status: 400), on: connection, headOnly: false)
                 return
             }
-            let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+            let accept = webSocketAccept(key)
             let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
             connection.send(Data(head.utf8))
             session(WebSocket(connection: connection, queue: queue))

@@ -32,6 +32,15 @@ enum Config {
         "sim-agentation"
     )
 
+    /// SIM_AGENTATION_ORIGINS: more origins the page may be served from, comma
+    /// separated (`https://sim.example.com`), when a reverse proxy puts it
+    /// elsewhere. Each also allows its host in the Host header.
+    static let extraOrigins: [String] = (env("SIM_AGENTATION_ORIGINS") ?? "")
+        .split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+        .filter { $0.hasPrefix("http://") || $0.hasPrefix("https://") }
+
     /// SimAgentationPlus, the optional in-app SDK.
     static let sdkURL: String = env("SIM_AGENTATION_SDK_URL") ?? "http://127.0.0.1:38471"
 

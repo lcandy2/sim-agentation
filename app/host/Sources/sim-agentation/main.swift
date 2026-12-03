@@ -47,7 +47,11 @@ case "serve":
     FileHandle.standardError.write(Data("sim-agentation: http://localhost:\(port)  (data in \(store.home))\n".utf8))
     if arguments.contains("--open") {
         let open = Process()
+        #if os(Linux)
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/xdg-open")
+        #else
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        #endif
         open.arguments = ["http://localhost:\(port)"]
         try? open.run()
     }

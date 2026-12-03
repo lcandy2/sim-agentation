@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import SimBridge
 
 /// The browser UI's server: static files, the annotation API, device chrome
@@ -23,14 +26,24 @@ final class AppServer: @unchecked Sendable {
     /// Screenshots and recordings saved to the Desktop, by id: only these can be revealed.
     private var savedFiles: [String: String] = [:]
     private let savedLock = NSLock()
+    #if os(Linux)
+    /// The appearance each phone was last set to.
+    private var appearances: [String: String] = [:]
+    #endif
 
     init(port: UInt16, store: Store, chrome: ChromeService, dist: String?) {
         self.port = port
         self.store = store
         self.chrome = chrome
         self.dist = dist
-        localHosts = ["localhost:\(port)", "127.0.0.1:\(port)"]
-        localOrigins = Set(localHosts.map { "http://\($0)" })
+        let loopback = ["localhost:\(port)", "127.0.0.1:\(port)"]
+        let extra = Config.extraOrigins
+        let extraHosts = extra.compactMap { origin -> String? in
+            guard let url = URL(string: origin), let host = url.host else { return nil }
+            return url.port.map { "\(host):\($0)" } ?? host
+        }
+        localHosts = Set(loopback + extraHosts)
+        localOrigins = Set(loopback.map { "http://\($0)" } + extra)
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:] // loopback; never through a system proxy
         config.timeoutIntervalForRequest = 0.8
@@ -117,14 +130,18 @@ final class AppServer: @unchecked Sendable {
                 if let bps = req.queryValue("bitrate").flatMap(Int.init), bps > 0 { options.bitrate = bps }
                 if let scale = req.queryValue("scale").flatMap(Int.init), scale > 0 { options.scale = min(scale, 4) }
                 let chosen = options
+                #if os(macOS)
                 // More than one integrated panel (iPhone Duo): follow the hinge.
                 let foldable = Foldable(udid: udid, panels: (try? await chrome.panels(for: udid)) ?? [])
                 return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen, foldable: foldable).start() }
+                #else
+                return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen).start() }
+                #endif
             }
 
-            // Device chrome artwork: rasterized once, then immutable.
+            // Device chrome artwork: rasterized once (drawn, on Linux), then immutable.
             let forever = ["Cache-Control": "public, max-age=31536000, immutable"]
-            if part(0) == "chrome" && parts.count == 3 && parts[2].hasSuffix(".png") {
+            if part(0) == "chrome" && parts.count == 3 && (parts[2].hasSuffix(".png") || parts[2].hasSuffix(".svg")) {
                 let name = try JS.decodeURIComponent(String(parts[2].dropLast(4)))
                 let png = try await chrome.chromeImage(id: parts[1], name: name)
                 return .respond(png != nil ? await Self.file(png!, forever) : Self.notFound)
@@ -181,7 +198,12 @@ final class AppServer: @unchecked Sendable {
                 guard let file, FileManager.default.fileExists(atPath: file) else {
                     return .respond(Self.json(JSONObject(["error": .string("no such file")]), status: 404))
                 }
+                #if os(macOS)
                 _ = try await blocking { try run(["open", "-R", file]) }
+                #else
+                // No "show in folder" every desktop has: open the folder.
+                _ = try await blocking { try run(["xdg-open", (file as NSString).deletingLastPathComponent]) }
+                #endif
                 return .respond(Self.json(JSONObject(["ok": .bool(true)])))
             }
             // Simulator.app's Features menu: appearance, text size, shake, Face ID.
@@ -319,6 +341,10 @@ final class AppServer: @unchecked Sendable {
     /// What a new simulator can be: device types, and the available
     /// runtimes with the device types each supports.
     private func deviceOptions() async throws -> JSON {
+        #if os(Linux)
+        // agent-sim sets up x86Sim phones (`agent-sim pool`); none are made here.
+        return .object(JSONObject(["deviceTypes": .array([]), "runtimes": .array([])]))
+        #else
         let list = try await blocking { try JSON.parse(try run(["xcrun", "simctl", "list", "devicetypes", "runtimes", "-j"])) }
         let types = (list["devicetypes"]?.arrayValue ?? []).compactMap { t -> JSON? in
             guard let id = t["identifier"]?.stringValue, let name = t["name"]?.stringValue else { return nil }
@@ -330,6 +356,7 @@ final class AppServer: @unchecked Sendable {
             return .object(JSONObject(["identifier": .string(id), "name": .string(name), "platform": r["platform"] ?? .null, "deviceTypes": .array(supported)]))
         }
         return .object(JSONObject(["deviceTypes": .array(types), "runtimes": .array(runtimes)]))
+        #endif
     }
 
     /// `simctl create`; the new device starts shut down.
@@ -338,8 +365,12 @@ final class AppServer: @unchecked Sendable {
               let type = body["deviceType"]?.stringValue, type.hasPrefix("com.apple.CoreSimulator.SimDeviceType."),
               let runtime = body["runtime"]?.stringValue, runtime.hasPrefix("com.apple.CoreSimulator.SimRuntime.")
         else { throw BadRequest("name, deviceType and runtime are required") }
+        #if os(Linux)
+        throw BadRequest("new x86Sim phones come from agent-sim")
+        #else
         let udid = try await blocking { try run(["xcrun", "simctl", "create", name, type, runtime]) }
         return JSONObject(["udid": .string(JS.trim(udid))])
+        #endif
     }
 
     /// `simctl` for the … menu. Erasing needs the device shut down; one that
@@ -348,6 +379,22 @@ final class AppServer: @unchecked Sendable {
     private func manage(_ device: SimulatorDevice, action: String, body: Data) async throws {
         let udid = device.udid
         let running = device.state == .booted
+        #if os(Linux)
+        switch action {
+        case "shutdown":
+            try await blocking { try Simulators.shared.shutdown(udid) }
+        case "restart":
+            try await blocking { try Simulators.shared.shutdown(udid) }
+            try await boot(udid)
+        case "erase":
+            // agent-sim erases a stopped phone and leaves it stopped.
+            if running { try await blocking { try Simulators.shared.shutdown(udid) } }
+            _ = try await blocking { try X86Sim.agentSim(["erase", "-d", device.name]) }
+            if running { try await boot(udid) }
+        default: // rename, delete
+            throw BadRequest("agent-sim names and removes x86Sim phones")
+        }
+        #else
         switch action {
         case "shutdown":
             try await blocking { try Simulators.shared.shutdown(udid) }
@@ -371,6 +418,7 @@ final class AppServer: @unchecked Sendable {
             if running { try? await blocking { try Simulators.shared.shutdown(udid) } }
             _ = try await blocking { try run(["xcrun", "simctl", "delete", udid]) }
         }
+        #endif
     }
 
     /// Saves a screenshot as Simulator.app's Save Screen does: on the Desktop,
@@ -410,8 +458,12 @@ final class AppServer: @unchecked Sendable {
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        #if os(Linux)
+        let desktop = Self.linuxDesktop()
+        #else
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop")
+        #endif
         let base = "\(what) - \(name) - \(stamp.string(from: Date()))"
         var file = desktop.appendingPathComponent("\(base).\(ext)")
         var n = 2
@@ -429,6 +481,26 @@ final class AppServer: @unchecked Sendable {
     /// the preferred text size, shakes, matches or fails Face ID and Touch ID
     /// (a device listens for its own kind). Returns what it set.
     private func feature(_ udid: String, name: String) async throws -> String {
+        #if os(Linux)
+        // agent-sim sets the appearance but doesn't say it, so the toggle
+        // remembers what it set (light before the first).
+        guard let phone = try? await blocking({ try Simulators.shared.phone(udid) }) else {
+            throw BadRequest("no simulator \(udid)")
+        }
+        switch name {
+        case "appearance":
+            let next = savedLock.withLock { appearances[udid] } == "dark" ? "light" : "dark"
+            _ = try await blocking { try X86Sim.agentSim(["appearance", "-d", phone.name, next]) }
+            savedLock.withLock { appearances[udid] = next }
+            return next
+        case "shake", "biometric-match", "biometric-mismatch":
+            let line = name == "shake" ? "shake" : name == "biometric-match" ? "biometric match" : "biometric nomatch"
+            try await blocking { try HIDSocket(path: phone.hidSocket).send(line) }
+            return name
+        default:
+            throw BadRequest("no feature \(name) on x86Sim")
+        }
+        #else
         func simctl(_ args: [String]) async throws -> String {
             JS.trim(try await blocking { try run(["xcrun", "simctl"] + args) })
         }
@@ -452,6 +524,7 @@ final class AppServer: @unchecked Sendable {
         default:
             throw BadRequest("no feature \(name)")
         }
+        #endif
     }
 
     private func boot(_ udid: String) async throws {
@@ -462,6 +535,14 @@ final class AppServer: @unchecked Sendable {
     /// migrated) as `simctl bootstatus` reports it, three minutes at most:
     /// it waits for ever on a device nobody boots.
     private func waitUntilBooted(_ udid: String, limit: Int = 180) async -> Bool {
+        #if os(Linux)
+        // `agent-sim up` returns once the home screen is up, and status says running from then.
+        for _ in 0..<limit {
+            if (try? await blocking { Simulators.shared.find(udid) })??.state == .booted { return true }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        return false
+        #else
         (try? await blocking {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -478,7 +559,20 @@ final class AppServer: @unchecked Sendable {
             }
             return task.terminationStatus == 0
         }) ?? false
+        #endif
     }
+
+    #if os(Linux)
+    /// XDG's desktop folder (`xdg-user-dir DESKTOP`), else Pictures, else home.
+    private static func linuxDesktop() -> URL {
+        let home = Config.homeDirectory
+        var candidates: [String] = []
+        if let dir = try? run(["xdg-user-dir", "DESKTOP"]) { candidates.append(JS.trim(dir)) }
+        candidates += [Path.join(home, "Desktop"), Path.join(home, "Pictures")]
+        let dir = candidates.first { !$0.isEmpty && $0 != home && FileManager.default.fileExists(atPath: $0) } ?? home
+        return URL(fileURLWithPath: dir)
+    }
+    #endif
 
     private func sdkSnapshot() async -> Response {
         guard let url = URL(string: "\(Config.sdkURL)/snapshot"),

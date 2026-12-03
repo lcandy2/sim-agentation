@@ -30,6 +30,7 @@ xcrun simctl list devices available | head  # at least one iOS simulator
 ```
 
 - An Intel Mac (`x86_64`) isn't supported. Stop and tell the user.
+- On Linux (`uname -s` says `Linux`) there's no release to download: follow [Linux in the README](https://github.com/lcandy2/sim-agentation/blob/main/README.md#linux) to build it from source, then register `app/host/.build/debug/sim-agentation mcp` as the MCP server (see "Any other agent" below) and continue at step 3.
 - Without Xcode 26 or later, the user installs it from the App Store or developer.apple.com, then opens it once to finish installing its components. You can't do this for them. iPhone Duo needs Xcode 27.1.
 - With no simulators listed, Xcode's iOS platform is missing: the user adds it in Xcode, under Settings > Components.
 

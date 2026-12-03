@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Minimal MCP stdio server. Every tool is a thin
 /// call into the HTTP API, so the browser UI and the agent always see the
@@ -354,7 +357,11 @@ final class MCPServer: @unchecked Sendable {
     /// so it outlives this process and never writes into the JSON-RPC stream.
     private func spawnServer() {
         let path = Config.executablePath
+        #if os(Linux)
+        var attributes = posix_spawnattr_t()
+        #else
         var attributes: posix_spawnattr_t?
+        #endif
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
         // This runs on a worker thread whose signal mask blocks SIGTERM and friends;
@@ -364,11 +371,20 @@ final class MCPServer: @unchecked Sendable {
         sigfillset(&allSignals)
         posix_spawnattr_setsigmask(&attributes, &noSignals)
         posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        #if os(Linux)
+        // glibc's POSIX_SPAWN_SETSID (0x80) isn't imported; descriptors past
+        // stdio close in the child instead of CLOEXEC_DEFAULT.
+        posix_spawnattr_setflags(&attributes, Int16(0x80 | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        var actions = posix_spawn_file_actions_t()
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+        #else
         posix_spawnattr_setflags(
             &attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)
         )
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
+        #endif
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)

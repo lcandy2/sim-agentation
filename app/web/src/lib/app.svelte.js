@@ -161,7 +161,7 @@ function connect(udid) {
   restart(rt.auto);
   settleStream();
   const { format, scale, bitrate, fpsTarget } = ui.stream;
-  const ws = new WebSocket(`ws://${location.host}/ws/${encodeURIComponent(udid)}?format=${format}&scale=${scale}&bitrate=${bitrate}&fps=${fpsTarget}`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${encodeURIComponent(udid)}?format=${format}&scale=${scale}&bitrate=${bitrate}&fps=${fpsTarget}`);
   ws.binaryType = 'arraybuffer';
   rt.ws = ws;
   const newDecoder = () =>
