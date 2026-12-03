@@ -23,6 +23,15 @@ let hostExclude = [
     "InputSurface.swift",
 ]
 let bridgeLinker: [LinkerSetting] = []
+// H.264 and HEVC through libavcodec (VA-API, else x264/x265): needs
+// libavcodec-dev, libavutil-dev and libswscale-dev to build.
+let bridgeDependencies: [Target.Dependency] = ["CAVCodec"]
+let linuxTargets: [Target] = [
+    .target(
+        name: "CAVCodec",
+        linkerSettings: [.linkedLibrary("avcodec"), .linkedLibrary("avutil"), .linkedLibrary("swscale")]
+    ),
+]
 #else
 let bridgeExclude = ["LICENSE-baguette", "LICENSE-sim-use", "Linux"]
 let hostExclude = ["Linux"]
@@ -34,6 +43,8 @@ let bridgeLinker: [LinkerSetting] = [
     .linkedFramework("CoreMedia"),
     .linkedFramework("CoreImage"),
 ]
+let bridgeDependencies: [Target.Dependency] = []
+let linuxTargets: [Target] = []
 #endif
 
 let package = Package(
@@ -43,9 +54,10 @@ let package = Package(
         .executable(name: "sim-agentation", targets: ["sim-agentation"]),
         .library(name: "SimBridge", targets: ["SimBridge"]),
     ],
-    targets: [
+    targets: linuxTargets + [
         .target(
             name: "SimBridge",
+            dependencies: bridgeDependencies,
             exclude: bridgeExclude,
             linkerSettings: bridgeLinker
         ),

@@ -42,6 +42,7 @@ jobs:
     container: swift:6.4-noble
     steps:
       - uses: actions/checkout@v5
+      - run: apt-get update && apt-get install -y libavcodec-dev libavutil-dev libswscale-dev
       - run: swift build --package-path app/host
       - run: app/host/.build/debug/sim-agentation version
 

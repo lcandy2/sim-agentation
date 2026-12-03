@@ -98,6 +98,9 @@ public final class HIDInput: @unchecked Sendable {
     /// would, and lift it 120 ms after the last one.
     @discardableResult
     public func scroll(dx: Double, dy: Double) -> Bool {
+        // The page nudges a new stream with a scroll of nothing; as a drag
+        // that would be a tap in the middle of the screen.
+        if dx == 0 && dy == 0 { return true }
         guard let phone = X86Sim.phone(udid: udid) else { return false }
         let size = CGSize(width: phone.pointWidth, height: phone.pointHeight)
         return scrollQueue.sync {

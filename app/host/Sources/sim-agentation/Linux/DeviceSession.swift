@@ -3,8 +3,8 @@ import Foundation
 import SimBridge
 
 // The macOS DeviceSession's protocol over an x86Sim phone: frames come from
-// its frame ring and go out as JPEGs (`mjpeg`; the page falls back to it
-// from the video formats, which ask for VideoToolbox), input goes to its
+// its frame ring and go out as H.264 or HEVC from libavcodec (VA-API on the
+// GPU, else x264 or x265; see VideoEncoder) or as JPEGs, input goes to its
 // SimulatorHID socket, and the accessibility tree comes from agent-sim.
 
 enum StreamFormat: String, Sendable {
@@ -20,7 +20,11 @@ struct StreamOptions: Sendable {
 }
 
 final class DeviceSession: @unchecked Sendable {
-    private enum Tag: UInt8 { case still = 0x05, padding = 0x06 }
+    private enum Tag: UInt8 { case description = 0x01, keyframe = 0x02, delta = 0x03, seed = 0x04, still = 0x05, padding = 0x06 }
+
+    /// How long the last frame keeps being re-encoded after the screen stops
+    /// changing, so the browser's decoder lets go of the last delta.
+    private static let idleRepeatNanos: UInt64 = 300_000_000
 
     private let udid: String
     private let socket: WebSocket
@@ -44,6 +48,15 @@ final class DeviceSession: @unchecked Sendable {
     private var lastRate = 0
     private var backedUpSince: UInt64?
     private var closed = false
+    /// Video, on `encodeQueue` only.
+    private var video: VideoEncoder?
+    private var videoSettings: (width: Int, height: Int, fps: Int, bitrate: Int)?
+    private var videoFailures = 0
+    private var reportedFailure = false
+    private var pendingKeyframe = true
+    private var pendingSeed = true
+    private var lastFresh: UInt64 = 0
+    private var isVideo: Bool { format == .avcc || format == .hevc }
 
     private struct Period {
         var start = DispatchTime.now().uptimeNanoseconds
@@ -98,13 +111,13 @@ final class DeviceSession: @unchecked Sendable {
             socket.send(json: ["type": "error", "error": "no x86Sim phone with udid \(udid)"])
             return socket.close()
         }
-        if let reason = JPEGEncoder.unavailable {
+        if format == .mjpeg, let reason = JPEGEncoder.unavailable {
             socket.send(json: ["type": "error", "error": reason])
             return socket.close()
         }
-        guard format == .mjpeg else {
-            // Only JPEG here; the page moves on to it.
-            socket.send(json: ["type": "stream_error", "format": format.rawValue, "error": "only mjpeg streams on Linux"])
+        guard format != .hevc422 else {
+            // The page moves on to the next format.
+            socket.send(json: ["type": "stream_error", "format": format.rawValue, "error": "no 4:2:2 HEVC on Linux"])
             return
         }
         let stats = DispatchSource.makeTimerSource(queue: encodeQueue)
@@ -133,7 +146,9 @@ final class DeviceSession: @unchecked Sendable {
         lock.lock()
         let now = DispatchTime.now().uptimeNanoseconds
         let sequence = ring.sequence()
-        guard sequence != 0, sequence != lastSequence || resend else { lock.unlock(); return }
+        let fresh = sequence != lastSequence
+        let repeating = isVideo && now - lastFresh < Self.idleRepeatNanos
+        guard sequence != 0, fresh || resend || repeating else { lock.unlock(); return }
         let due = lastSent + 1_000_000_000 / UInt64(max(1, options.fps)) - 600_000
         let queued = socket.queuedBytes
         let backedUp = socket.isBackedUp || queued > max(64_000, options.bitrate / 8 * 15 / 100, lastFrameBytes * 2)
@@ -147,21 +162,90 @@ final class DeviceSession: @unchecked Sendable {
         }
         if now < due || backedUp { lock.unlock(); return }
         let scale = options.scale
+        let settings = (fps: options.fps, bitrate: options.bitrate)
+        let keyframe = pendingKeyframe, seed = pendingSeed
         lock.unlock()
 
         guard let frame = ring.latest() else { return }
-        let (pixels, width, height, stride) = FrameScaler.scale(frame, by: scale)
-        guard let bytes = jpeg.encode(pixels, width: width, height: height, stride: stride) else { return }
-        socket.send(binary: bytes)
+        let bytes: Int
+        if isVideo {
+            guard let sent = sendVideo(frame, scale: scale, fps: settings.fps, bitrate: settings.bitrate,
+                                       keyframe: keyframe, seed: seed) else { return }
+            bytes = sent
+        } else {
+            let (pixels, width, height, stride) = FrameScaler.scale(frame, by: scale)
+            guard let jpeg = jpeg.encode(pixels, width: width, height: height, stride: stride) else { return }
+            socket.send(binary: jpeg)
+            bytes = jpeg.count
+        }
         lock.withLock {
+            if frame.sequence != lastSequence { lastFresh = now }
             lastSequence = frame.sequence
             lastSent = now
             resend = false
+            if keyframe { pendingKeyframe = false }
+            if seed { pendingSeed = false }
             period.frames += 1
-            period.bytes += bytes.count
+            period.bytes += bytes
             period.encodeNanos += DispatchTime.now().uptimeNanoseconds - now
-            lastFrameBytes = bytes.count
+            lastFrameBytes = bytes
         }
+    }
+
+    /// On `encodeQueue`: encodes the frame and sends what came out, opening
+    /// the encoder first when there is none or its size or rate changed (a
+    /// new one starts with a keyframe and a new description). Returns the
+    /// bytes sent, or nil when nothing was.
+    private func sendVideo(_ frame: RingFrame, scale: Int, fps: Int, bitrate: Int, keyframe: Bool, seed: Bool) -> Int? {
+        guard !reportedFailure else { return nil }
+        // 4:2:0 wants even sides.
+        let width = max(2, frame.width / max(1, scale) & ~1), height = max(2, frame.height / max(1, scale) & ~1)
+        if let s = videoSettings, s != (width, height, fps, bitrate) { video = nil }
+        if video == nil {
+            do {
+                video = try VideoEncoder(codec: format == .hevc ? .hevc : .h264, width: width, height: height, fps: fps, bitrate: bitrate)
+                videoSettings = (width, height, fps, bitrate)
+                FileHandle.standardError.write(Data("sim-agentation: \(format.rawValue) \(width)x\(height) on \(video!.name)\n".utf8))
+            } catch {
+                fail("\(error)")
+                return nil
+            }
+        }
+        guard let video else { return nil }
+        var bytes = 0
+        if seed {
+            let (pixels, w, h, stride) = FrameScaler.scale(frame, by: scale)
+            if let jpeg = jpeg.encode(pixels, width: w, height: h, stride: stride) {
+                socket.send(binary: Self.tagged(.seed, jpeg))
+                bytes += jpeg.count
+            }
+        }
+        let encoded: VideoEncoder.Encoded?
+        do {
+            encoded = try video.encode(frame, keyframe: keyframe)
+            videoFailures = 0
+        } catch {
+            videoFailures += 1
+            if videoFailures >= 5 { fail("the encoder isn't producing frames") }
+            return nil
+        }
+        guard let encoded else { return bytes > 0 ? bytes : nil }
+        if let description = encoded.description {
+            socket.send(binary: Self.tagged(.description, description))
+            bytes += description.count
+        }
+        socket.send(binary: Self.tagged(encoded.isKeyframe ? .keyframe : .delta, encoded.data))
+        return bytes + encoded.data.count
+    }
+
+    /// Once: the page moves on to the next format.
+    private func fail(_ reason: String) {
+        guard !reportedFailure else { return }
+        reportedFailure = true
+        video = nil
+        lock.withLock { poll?.cancel(); poll = nil }
+        FileHandle.standardError.write(Data("sim-agentation: \(format.rawValue) stream: \(reason)\n".utf8))
+        socket.send(json: ["type": "stream_error", "format": format.rawValue, "error": reason])
     }
 
     private func report() {
@@ -203,8 +287,10 @@ final class DeviceSession: @unchecked Sendable {
               let type = msg["type"] as? String
         else { return }
         switch type {
-        case "snapshot", "force_idr":
-            lock.withLock { resend = true }
+        case "snapshot":
+            lock.withLock { resend = true; pendingSeed = true }
+        case "force_idr":
+            lock.withLock { resend = true; pendingKeyframe = true }
         case "still":
             sendStill()
         case "set_fps", "set_bitrate", "set_scale":
