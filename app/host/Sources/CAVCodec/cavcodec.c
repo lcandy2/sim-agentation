@@ -4,6 +4,7 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,11 +46,37 @@ static void configure(AVCodecContext *ctx, int width, int height, int fps, int b
     ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
 }
 
+// One VA-API device for the whole process, shared by every encoder. Mesa's
+// driver starts a set of threads for each device it opens and keeps them
+// after the device is closed, so opening one per stream (each viewer, each
+// reconnect) piled up thousands of threads until the server stopped answering.
+static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
+static AVBufferRef *shared_device;
+static char shared_path[256];
+
+static int vaapi_device(AVBufferRef **out, const char *device) {
+    const char *path = device ? device : "";
+    pthread_mutex_lock(&shared_lock);
+    int r = 0;
+    if (!shared_device || strcmp(shared_path, path) != 0) {
+        AVBufferRef *opened = NULL;
+        r = av_hwdevice_ctx_create(&opened, AV_HWDEVICE_TYPE_VAAPI, device, NULL, 0);
+        if (r >= 0) {
+            av_buffer_unref(&shared_device);
+            shared_device = opened;
+            snprintf(shared_path, sizeof shared_path, "%s", path);
+        }
+    }
+    if (r >= 0) *out = av_buffer_ref(shared_device);
+    pthread_mutex_unlock(&shared_lock);
+    return r < 0 ? r : (*out ? 0 : AVERROR(ENOMEM));
+}
+
 static int open_vaapi(cav_encoder *e, int hevc, int width, int height, int fps, int bitrate, const char *device,
                       char *error, int size) {
     const AVCodec *codec = avcodec_find_encoder_by_name(hevc ? "hevc_vaapi" : "h264_vaapi");
     if (!codec) { snprintf(error, size, "no %s in this libavcodec", hevc ? "hevc_vaapi" : "h264_vaapi"); return -1; }
-    int r = av_hwdevice_ctx_create(&e->device, AV_HWDEVICE_TYPE_VAAPI, device, NULL, 0);
+    int r = vaapi_device(&e->device, device);
     if (r < 0) { describe(r, "VA-API device", error, size); return -1; }
     AVBufferRef *frames = av_hwframe_ctx_alloc(e->device);
     if (!frames) { snprintf(error, size, "VA-API frames: out of memory"); return -1; }
