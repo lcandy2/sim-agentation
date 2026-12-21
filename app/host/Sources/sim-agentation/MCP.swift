@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// Minimal MCP stdio server. Every tool is a thin
 /// call into the HTTP API, so the browser UI and the agent always see the
@@ -9,8 +6,7 @@ import FoundationNetworking
 final class MCPServer: @unchecked Sendable {
     let port: UInt16
     let api: String
-    private let session: URLSession
-    private let probeSession: URLSession
+    private let local: LocalAccess
     private let outputLock = NSLock()
     /// This agent session, as it acknowledges annotations (see Store.update).
     private let sessionTag = String(UUID().uuidString.prefix(8)).lowercased()
@@ -20,19 +16,10 @@ final class MCPServer: @unchecked Sendable {
     // Newest first. This server only uses tools, which work the same in all of them.
     static let protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
-    init(port: UInt16) {
-        self.port = port
-        api = "http://127.0.0.1:\(port)"
-        func makeSession(timeout: TimeInterval) -> URLSession {
-            let config = URLSessionConfiguration.ephemeral
-            config.connectionProxyDictionary = [:] // loopback; never through a system proxy
-            config.timeoutIntervalForRequest = timeout
-            config.timeoutIntervalForResource = timeout
-            config.requestCachePolicy = .reloadIgnoringLocalCacheData
-            return URLSession(configuration: config)
-        }
-        session = makeSession(timeout: 600) // sim_watch long-polls for up to 110 s
-        probeSession = makeSession(timeout: 0.8)
+    init(local: LocalAccess) {
+        self.local = local
+        port = local.port
+        api = "http://127.0.0.1:\(local.port)"
     }
 
     // MARK: - stdio
@@ -150,9 +137,9 @@ final class MCPServer: @unchecked Sendable {
                 guard let toolName = name?.stringValue, let tool = Self.tools.first(where: { JS.same($0.name, toolName) }) else {
                     throw RpcError(code: -32602, message: "unknown tool: \(JS.string(name))")
                 }
-                await ensureServer()
                 let arguments = params?["arguments"].flatMap { $0.isNull ? nil : $0 } ?? .object(JSONObject())
                 do {
+                    try await ensureServer()
                     let text = try await call(tool.name, arguments)
                     return result(.object(JSONObject(["content": Self.textContent(text)])))
                 } catch {
@@ -322,19 +309,7 @@ final class MCPServer: @unchecked Sendable {
     }
 
     private func request(_ path: String, method: String = "GET", body: JSON? = nil) async throws -> JSON {
-        var request = URLRequest(url: try url(path))
-        request.httpMethod = method
-        if let body {
-            request.httpBody = body.data()
-            request.setValue("application/json", forHTTPHeaderField: "content-type")
-        }
-        let data: Data, response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cannotConnectToHost {
-            throw ToolError(description: "Unable to connect. Is the computer able to access the url?")
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (status, data) = try await local.request(url(path), method: method, body: body?.data(), timeout: 600)
         let json = try AppServer.parseBody(data)
         if !(200..<300).contains(status) {
             throw ToolError(description: JS.truthy(json["error"]) ? JS.string(json["error"]) : "HTTP \(status)")
@@ -343,14 +318,15 @@ final class MCPServer: @unchecked Sendable {
     }
 
     /// Starts `sim-agentation serve` from this executable if nothing answers.
-    private func ensureServer() async {
-        guard let probe = URL(string: "\(api)/api/annotations?status=pending"), let list = URL(string: "\(api)/api/annotations") else { return }
-        if (try? await probeSession.data(from: probe)) != nil { return }
+    private func ensureServer() async throws {
+        let probe = try url("/api/annotations?status=pending")
+        if let (status, _) = try? await local.request(probe, timeout: 1), status == 200 { return }
         spawnServer()
         for _ in 0..<40 {
-            try? await Task.sleep(for: .milliseconds(250))
-            if (try? await session.data(from: list)) != nil { return }
+            try await Task.sleep(for: .milliseconds(250))
+            if let (status, _) = try? await local.request(probe, timeout: 1), status == 200 { return }
         }
+        throw ToolError(description: "No authenticated local host is available on port \(port).")
     }
 
     /// Detached: its own session, stdio on /dev/null, no inherited descriptors,
@@ -389,7 +365,7 @@ final class MCPServer: @unchecked Sendable {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("serve"), nil]
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("serve"), strdup("--port"), strdup(String(port)), nil]
         defer { for arg in argv { free(arg) } }
         var pid: pid_t = 0
         let status = posix_spawn(&pid, path, &actions, &attributes, argv, environ)

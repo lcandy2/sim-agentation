@@ -102,7 +102,7 @@ If the user builds their own iOS app and it's in your workspace, annotations can
 
 Keep it to a few lines:
 
-1. Open http://localhost:38470 and pick a simulator.
+1. Open http://localhost:38470. Run `sim-agentation pair` in your terminal (or run the same binary used for MCP with the `pair` command) and sign in as `sim-agentation` with the displayed password. Then pick a simulator.
 2. Press ⇧⌘D for Design Mode. Click an element or drag a box, write what should change, and press ⌘↩.
 3. Ask you to "go through my simulator annotations", or to "watch for my annotations" and fix them as they arrive.
 

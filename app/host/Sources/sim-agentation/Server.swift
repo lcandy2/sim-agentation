@@ -19,9 +19,9 @@ final class AppServer: @unchecked Sendable {
 
     // Only this UI may talk to us. Host stops DNS rebinding; Origin stops other
     // pages in the user's browser (WebSockets and "simple" POSTs skip CORS).
-    // Non-browser clients such as the MCP server send no Origin and are allowed.
     private let localHosts: Set<String>
     private let localOrigins: Set<String>
+    private let browserAccess: BrowserAccess
 
     /// Screenshots and recordings saved to the Desktop, by id: only these can be revealed.
     private var savedFiles: [String: String] = [:]
@@ -31,12 +31,13 @@ final class AppServer: @unchecked Sendable {
     private var appearances: [String: String] = [:]
     #endif
 
-    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?) {
+    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?, browserAccess: BrowserAccess) {
         self.port = port
         self.store = store
         self.chrome = chrome
         self.dist = dist
-        let loopback = ["localhost:\(port)", "127.0.0.1:\(port)"]
+        self.browserAccess = browserAccess
+        let loopback = ["localhost:\(port)", "127.0.0.1:\(port)", "[::1]:\(port)"]
         let extra = Config.extraOrigins
         let extraHosts = extra.compactMap { origin -> String? in
             guard let url = URL(string: origin), let host = url.host else { return nil }
@@ -99,11 +100,29 @@ final class AppServer: @unchecked Sendable {
 
     // MARK: - routing
 
-    func handle(_ req: Request) async -> HTTPServer.Outcome {
+    func handle(_ req: Request, privatePeer: Bool) async -> HTTPServer.Outcome {
         let path = req.path
         let parts = path.split(separator: "/").map(String.init)
         func part(_ i: Int) -> String? { i < parts.count ? parts[i] : nil }
         if let forbidden = rejectForeign(req) { return .respond(forbidden) }
+        let upgrade = part(0) == "ws" && req.method == "GET" && req.header("upgrade")?.lowercased() == "websocket"
+        let streamAuthorized = upgrade && req.header("origin").map(localOrigins.contains) == true
+            && browserAccess.allowsStream(req.header("sec-websocket-protocol"))
+        guard privatePeer || streamAuthorized || browserAccess.allows(req.header("authorization")) else {
+            return .respond(BrowserAccess.challenge)
+        }
+        if path == "/pair" {
+            guard privatePeer, req.method == "GET" else { return .respond(Self.notFound) }
+            return .respond(Response(
+                status: 200, headers: ["Cache-Control": "no-store"], body: Data(browserAccess.password.utf8)
+            ))
+        }
+
+        if path == "/api/stream-access" && req.method == "GET" {
+            return .respond(Response(
+                status: 200, headers: ["Cache-Control": "no-store"], body: Data(browserAccess.streamToken.utf8)
+            ))
+        }
 
         do {
             // no-store: the UI changes often during development and stale modules break it silently.
@@ -119,23 +138,24 @@ final class AppServer: @unchecked Sendable {
             // Image names carry the annotation id and never change.
             if part(0) == "images" && parts.count == 2 {
                 guard Self.safeSegment(parts[1]) else { return .respond(Self.notFound) }
-                return .respond(await Self.file(Path.join(store.images, parts[1]), ["Cache-Control": "private, max-age=31536000, immutable"]))
+                return .respond(await Self.file(Path.join(store.images, parts[1]), fresh))
             }
 
             // The simulator stream: screen frames out, input and describe_ui in.
-            if part(0) == "ws", let udid = part(1) {
+            if upgrade, let udid = part(1) {
                 var options = StreamOptions()
                 if let format = req.queryValue("format").flatMap(StreamFormat.init(rawValue:)) { options.format = format }
                 if let fps = req.queryValue("fps").flatMap(Int.init), fps > 0 { options.fps = min(fps, 120) }
                 if let bps = req.queryValue("bitrate").flatMap(Int.init), bps > 0 { options.bitrate = bps }
                 if let scale = req.queryValue("scale").flatMap(Int.init), scale > 0 { options.scale = min(scale, 4) }
                 let chosen = options
+                let selectedProtocol = streamAuthorized ? BrowserAccess.streamProtocol : nil
                 #if os(macOS)
                 // More than one integrated panel (iPhone Duo): follow the hinge.
                 let foldable = Foldable(udid: udid, panels: (try? await chrome.panels(for: udid)) ?? [])
-                return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen, foldable: foldable).start() }
+                return .upgrade(protocolName: selectedProtocol) { socket in DeviceSession(udid: udid, socket: socket, options: chosen, foldable: foldable).start() }
                 #else
-                return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen).start() }
+                return .upgrade(protocolName: selectedProtocol) { socket in DeviceSession(udid: udid, socket: socket, options: chosen).start() }
                 #endif
             }
 

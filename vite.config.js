@@ -3,26 +3,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { randomBytes } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 
-// The UI is built to static files the Swift host serves. `pnpm dev` also
-// serves it with hot reload on DEV_PORT, proxying everything else to the
-// running host (`pnpm start`).
-const HOST = `http://localhost:${process.env.SIM_AGENTATION_PORT ?? 38470}`;
+const HOST_PORT = process.env.SIM_AGENTATION_PORT ?? 38470;
+const HOST = `http://127.0.0.1:${HOST_PORT}`;
 const DEV_PORT = 38472;
-const DEV_ORIGINS = new Set([`http://localhost:${DEV_PORT}`, `http://127.0.0.1:${DEV_PORT}`]);
-const HOST_PORT = new URL(HOST).port;
-const HOST_ORIGINS = [`http://localhost:${HOST_PORT}`, `http://127.0.0.1:${HOST_PORT}`];
-
-// The host answers only its own Host and Origin. changeOrigin sets the Host;
-// the page's own Origin is rewritten to the host's, while any other site's
-// Origin passes through unchanged, so the host still refuses it.
-function asHost(proxy) {
-  const rewrite = (proxyReq, req) => {
-    if (DEV_ORIGINS.has(req.headers.origin)) proxyReq.setHeader('origin', HOST);
-  };
-  proxy.on('proxyReq', rewrite);
-  proxy.on('proxyReqWs', rewrite);
-}
-const toHost = { target: HOST, changeOrigin: true, configure: asHost };
+const HOST_ORIGINS = [`http://localhost:${HOST_PORT}`, HOST, `http://[::1]:${HOST_PORT}`];
 
 // Hot reload on the host's page: while the dev server runs it leaves a fresh
 // token and its process id in web/.dev-server.json, readable by this user
@@ -42,6 +26,11 @@ function devServerNote() {
       server.httpServer?.once('close', remove);
       process.once('exit', remove);
       for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { remove(); process.exit(); });
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' || new URL(req.url, HOST).pathname !== '/') return next();
+        res.writeHead(302, { location: HOST });
+        res.end();
+      });
       server.middlewares.use('/__dev-token', (req, res) => {
         res.setHeader('cache-control', 'no-store');
         res.end(token); // readable cross-origin by the host's page alone (server.cors)
@@ -54,19 +43,14 @@ export default defineConfig({
   root: 'app/web',
   plugins: [svelte(), devServerNote()],
   server: {
+    host: '127.0.0.1',
     port: DEV_PORT,
     strictPort: true,
     // The host's built page loads the source from here (web/src/main.js),
     // so the dev server's URLs are absolute to it, and it alone may read
     // them across origins (Vite's default lets any localhost page).
-    origin: `http://localhost:${DEV_PORT}`,
+    origin: `http://127.0.0.1:${DEV_PORT}`,
     cors: { origin: HOST_ORIGINS },
-    proxy: {
-      '/api': toHost,
-      '/images': toHost,
-      '/chrome': toHost,
-      '/ws': { ...toHost, ws: true },
-    },
   },
   build: {
     outDir: 'dist',

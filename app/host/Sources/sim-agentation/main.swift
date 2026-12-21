@@ -21,23 +21,48 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-switch command {
-case "serve":
+func localAccess() -> LocalAccess {
     var port = Config.defaultPort
     if let value = option("--port") {
         guard let parsed = UInt16(value) else { fail("sim-agentation: bad --port \(value)") }
         port = parsed
     }
+    let owner = geteuid()
+    #if os(macOS)
+    var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &path, path.count)
+    guard length > 1, length <= path.count else {
+        fail("sim-agentation: could not locate the user temporary directory")
+    }
+    let bytes = path.prefix(length - 1).map(UInt8.init(bitPattern:))
+    guard let temporaryDirectory = String(validating: bytes, as: UTF8.self) else {
+        fail("sim-agentation: could not locate the user temporary directory")
+    }
+    #else
+    let temporaryDirectory = "/tmp"
+    #endif
+    return LocalAccess(directory: Path.join(temporaryDirectory, "sa-\(owner)"), owner: owner, port: port)
+}
+
+switch command {
+case "serve":
+    let local = localAccess()
+    let port = local.port
+    let browserAccess = BrowserAccess(password: BrowserAccess.makePassword(), streamToken: BrowserAccess.makePassword())
     let store = Store(home: Config.home)
     // Served per request, so `pnpm build` (or `pnpm dev`) shows up on reload.
     let dist = Config.webDirectory.map { Path.join($0, "dist") }
-    let app = AppServer(port: port, store: store, chrome: ChromeService(cache: Path.join(Config.cacheDirectory, "chrome")), dist: dist)
-    let server: HTTPServer
+    let app = AppServer(
+        port: port, store: store, chrome: ChromeService(cache: Path.join(Config.cacheDirectory, "chrome")),
+        dist: dist, browserAccess: browserAccess
+    )
+    let server = HTTPServer(local: local) { request, privatePeer in
+        await app.handle(request, privatePeer: privatePeer)
+    }
     do {
-        server = try HTTPServer(port: port) { request in await app.handle(request) }
-        try await server.start()
+        try server.start()
     } catch {
-        fail("sim-agentation: could not listen on 127.0.0.1:\(port) (\(error)). Is the port in use?")
+        fail("sim-agentation: could not start the host listeners (\(error))")
     }
     if Config.webDirectory == nil {
         FileHandle.standardError.write(Data("sim-agentation: no web/ directory found; set SIM_AGENTATION_WEB\n".utf8))
@@ -45,6 +70,7 @@ case "serve":
         FileHandle.standardError.write(Data("sim-agentation: the UI isn't built; run `pnpm build` in the repo\n".utf8))
     }
     FileHandle.standardError.write(Data("sim-agentation: http://localhost:\(port)  (data in \(store.home))\n".utf8))
+    FileHandle.standardError.write(Data("Run sim-agentation pair --port \(port) to sign in as sim-agentation.\n".utf8))
     if arguments.contains("--open") {
         let open = Process()
         #if os(Linux)
@@ -59,8 +85,19 @@ case "serve":
     // async code keeps serviced while it sleeps here.
     while true { try await Task.sleep(for: .seconds(3600)) }
 
+case "pair":
+    let local = localAccess()
+    let url = URL(string: "http://127.0.0.1:\(local.port)/pair")!
+    do {
+        let (status, password) = try await local.request(url, timeout: 2)
+        guard status == 200 else { fail("sim-agentation: host rejected pairing (HTTP \(status))") }
+        print(String(decoding: password, as: UTF8.self))
+    } catch {
+        fail("sim-agentation: could not get a password from the local host (\(error))")
+    }
+
 case "mcp":
-    await MCPServer(port: Config.defaultPort).run()
+    await MCPServer(local: localAccess()).run()
     exit(0)
 
 case "version":
@@ -70,6 +107,7 @@ default:
     fail("""
     Usage:
       sim-agentation serve [--port N] [--open]   Start the browser UI on http://localhost:\(Config.defaultPort)
+      sim-agentation pair [--port N]             Show the password for the running host
       sim-agentation mcp                         Run the MCP server over stdio (for Claude Code, Codex, …)
       sim-agentation version                     Print the version
     """)

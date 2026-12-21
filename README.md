@@ -65,7 +65,7 @@ pnpm start    # app/host/.build/debug/sim-agentation serve --open
 
 `app/scripts/package.sh` builds the release tarball the formula and the plugins install. To release, run the Release workflow in the Actions tab with the new version: it sets the version everywhere, publishes the release, and points the Homebrew formula at it; the plugins follow from main.
 
-The page opens on http://localhost:38470. Pick a simulator on the left; one that isn't running shows a **Start** button, and nothing boots until you press it.
+The page opens on http://localhost:38470. Run `sim-agentation pair` in your terminal and enter the displayed password in the browser with the username `sim-agentation`. For a source build, run `app/host/.build/debug/sim-agentation pair`. Pair again after restarting the host. Once signed in, pick a simulator on the left. A simulator that is shut down shows a **Start** button.
 
 > [!TIP]
 > While `pnpm start` runs, `pnpm dev` adds hot reload: the page on 38470 loads the UI from the Vite dev server on 38472, so edits show up without a reload.

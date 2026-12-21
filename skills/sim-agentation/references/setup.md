@@ -27,25 +27,25 @@ Adding an MCP server changes the user's configuration, so suggest the command an
 | Symptom | What it means |
 |---|---|
 | No `sim_*` tools | The MCP server isn't configured for this client, or failed to start. The plugin's server says "couldn't be downloaded, and none is installed" when it was offline on first start and no copy is installed. |
-| "Unable to connect" | The web server isn't up and couldn't be started. The user can run `pnpm start` in the SimAgentation repository and open http://localhost:38470. |
+| "No authenticated local host is available" | The MCP server could not connect to the host. If an older host is running, stop it and restart from the same installation as the MCP server. For a source build, run `pnpm start`. |
 | "another agent session is already working on this annotation" | Another session acknowledged it first. Leave it. |
 | `sim_watch` returns "Nothing new yet" | It timed out (about 100 seconds). Call it again to keep waiting. |
 | An annotation has no **Source** line | The app doesn't run the SimAgentationPlus SDK. Search by labels; if the user wants exact source lines, the `sim-agentation-sdk` skill adds the SDK. |
 
 ## Without MCP
 
-The web server has the same data over HTTP, on `http://localhost:38470` unless `SIM_AGENTATION_PORT` says otherwise:
+The web server has the same data over HTTP, on `http://localhost:38470` unless `SIM_AGENTATION_PORT` says otherwise. Run `sim-agentation pair` in your terminal and enter the password at curl's prompt. Replace `<id>` with the annotation ID for single-annotation requests.
 
 ```sh
-curl -s 'http://localhost:38470/api/annotations?status=pending'      # JSON list
-curl -s  http://localhost:38470/api/annotations/<id>                 # one, with a "markdown" field
-curl -s -X PATCH http://localhost:38470/api/annotations/<id> \
+curl -s --user sim-agentation 'http://localhost:38470/api/annotations?status=pending'
+curl -s --user sim-agentation 'http://localhost:38470/api/annotations/<id>'
+curl -s --user sim-agentation -X PATCH 'http://localhost:38470/api/annotations/<id>' \
   -H 'Content-Type: application/json' \
   -d '{"status":"acknowledged","by":"<a name for this session>"}'
-curl -s -X PATCH http://localhost:38470/api/annotations/<id> \
+curl -s --user sim-agentation -X PATCH 'http://localhost:38470/api/annotations/<id>' \
   -H 'Content-Type: application/json' \
   -d '{"status":"resolved","resolution":"<one-line summary>"}'      # or "dismissed", with the reason
-curl -s -X PATCH http://localhost:38470/api/annotations/<id> \
+curl -s --user sim-agentation -X PATCH 'http://localhost:38470/api/annotations/<id>' \
   -H 'Content-Type: application/json' \
   -d '{"reply":{"from":"agent","message":"<question>"}}'
 ```
