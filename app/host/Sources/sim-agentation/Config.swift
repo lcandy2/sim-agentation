@@ -52,6 +52,11 @@ enum Config {
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
     }
 
+    static func pairCommand(port: UInt16) -> String {
+        let quoted = "'" + executablePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return port == 38470 ? "\(quoted) pair" : "\(quoted) pair --port \(port)"
+    }
+
     /// The web UI's source: SIM_AGENTATION_WEB, else the `web/` directory
     /// found by walking up from this executable (host/.build/debug/… sits
     /// inside the repo), else from the working directory. The server serves

@@ -114,7 +114,7 @@ final class AppServer: @unchecked Sendable {
             guard Self.privateChannelServes(req.method, parts) else { return .respond(Self.notFound) }
             if path == "/pair" { return .respond(await pair()) }
         } else if !streamAuthorized && !browserAccess.allows(req.header("authorization")) {
-            return .respond(BrowserAccess.challenge)
+            return .respond(BrowserAccess.challenge(pairCommand: Config.pairCommand(port: port)))
         }
         let reader: Store.Reader = privatePeer ? .agent : .page
 

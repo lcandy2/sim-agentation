@@ -31,9 +31,9 @@ struct BrowserAccess: Sendable {
         return mismatch == 0
     }
 
-    static var challenge: HTTPServer.Response {
+    static func challenge(pairCommand: String) -> HTTPServer.Response {
         var response = HTTPServer.Response.text(
-            "Run sim-agentation pair to get the password, then sign in as sim-agentation.",
+            "To sign in, run this in your terminal, then reload this page and enter the username sim-agentation and the password it shows:\n\n\(pairCommand)",
             status: 401
         )
         response.headers["WWW-Authenticate"] = #"Basic realm="Sim Agentation""#

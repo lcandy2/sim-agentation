@@ -79,7 +79,7 @@ case "serve":
         FileHandle.standardError.write(Data("sim-agentation: the UI isn't built; run `pnpm build` in the repo\n".utf8))
     }
     FileHandle.standardError.write(Data("sim-agentation: http://localhost:\(port)  (data in \(store.home))\n".utf8))
-    FileHandle.standardError.write(Data("Run sim-agentation pair --port \(port) to sign in as sim-agentation.\n".utf8))
+    FileHandle.standardError.write(Data("To sign in as sim-agentation, run \(Config.pairCommand(port: port))\n".utf8))
     if arguments.contains("--open") {
         let open = Process()
         #if os(Linux)

@@ -107,7 +107,8 @@ final class MCPServer: @unchecked Sendable {
                     "serverInfo": .object(JSONObject(["name": .string("sim-agentation"), "version": .string(Config.version)])),
                     "instructions": .string(
                         "The user annotates a running iOS simulator in the browser (http://localhost:\(port)). "
-                            + "Fetch annotations with sim_get_pending, Read the screenshot paths to see the UI, find the SwiftUI/UIKit code, fix it, then sim_resolve."
+                            + "Fetch annotations with sim_get_pending, Read the screenshot paths to see the UI, find the SwiftUI/UIKit code, fix it, then sim_resolve. "
+                            + "To sign in to that page, the user runs \(Config.pairCommand(port: port)) in their own terminal and enters the username sim-agentation with the password it shows."
                             + (claude
                                 ? " With channels on, each annotation the user sends also arrives on its own as a <channel source=\"sim-agentation\" annotation_id=\"…\"> event: "
                                     + "call sim_acknowledge with that id before starting, and if it says another session has it, leave it."
