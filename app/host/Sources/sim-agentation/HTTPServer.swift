@@ -12,6 +12,7 @@ final class HTTPServer: @unchecked Sendable {
         let query: [(name: String, value: String)]
         let headers: [String: String] // lowercased names
         let body: Data
+        var clientPort: UInt16?
 
         func header(_ name: String) -> String? { headers[name.lowercased()] }
 
@@ -32,37 +33,48 @@ final class HTTPServer: @unchecked Sendable {
     enum Outcome: Sendable {
         case respond(Response)
         /// Hand the connection to a WebSocket session after the handshake.
-        case upgrade(@Sendable (WebSocket) -> Void)
+        case upgrade(protocolName: String?, @Sendable (WebSocket) -> Void)
     }
 
-    typealias Handler = @Sendable (Request) async -> Outcome
-
-    private let port: UInt16
-    private let handler: Handler
+    private let local: LocalAccess
+    private let handler: @Sendable (Request, Bool) async -> Outcome
     private let queue = DispatchQueue(label: "sim-agentation.http")
-    private var listener: Listener?
+    private var ipv4Listener: Listener?
+    private var ipv6Listener: Listener?
+    private var privateListener: Listener?
 
-    init(port: UInt16, handler: @escaping Handler) throws {
-        self.port = port
+    init(local: LocalAccess, handler: @escaping @Sendable (Request, Bool) async -> Outcome) {
+        self.local = local
         self.handler = handler
     }
 
-    func start() async throws {
-        listener = try Listener(port: port, queue: queue) { [weak self] connection in
-            self?.readRequest(connection, buffer: Data(), sentContinue: false)
+    func start() throws {
+        let acceptBrowser: @Sendable (Connection) -> Void = { [weak self] connection in
+            self?.readRequest(connection, buffer: Data(), sentContinue: false, privatePeer: false)
+        }
+        ipv4Listener = try Listener(port: local.port, queue: queue, accept: acceptBrowser)
+        do {
+            ipv6Listener = try Listener(ipv6Port: local.port, queue: queue, accept: acceptBrowser)
+        } catch let error as SocketError where [EAFNOSUPPORT, EPROTONOSUPPORT, EADDRNOTAVAIL].contains(error.code) {
+            ipv6Listener = nil
+        }
+        privateListener = try Listener(local: local, queue: queue) { [weak self] connection in
+            self?.readRequest(connection, buffer: Data(), sentContinue: false, privatePeer: true)
         }
     }
 
-    private func readRequest(_ connection: Connection, buffer: Data, sentContinue: Bool) {
+    private func readRequest(_ connection: Connection, buffer: Data, sentContinue: Bool, privatePeer: Bool) {
         connection.receive(maximumLength: 1 << 20) { [weak self] data, done, error in
             guard let self else { return }
             var buffer = buffer
             if let data { buffer.append(data) }
             var sentContinue = sentContinue
             switch Self.parse(buffer) {
-            case .complete(let request):
+            case .complete(var request):
+                request.clientPort = connection.peerPort
+                let request = request
                 // Each request runs in its own task, so a long poll never holds up the others.
-                Task { await self.handle(request, on: connection) }
+                Task { await self.handle(request, on: connection, privatePeer: privatePeer) }
                 return
             case .awaitingBody(let expectsContinue):
                 if expectsContinue && !sentContinue {
@@ -75,7 +87,7 @@ final class HTTPServer: @unchecked Sendable {
             if done || error != nil || buffer.count > 128 << 20 {
                 connection.cancel()
             } else {
-                self.readRequest(connection, buffer: buffer, sentContinue: sentContinue)
+                self.readRequest(connection, buffer: buffer, sentContinue: sentContinue, privatePeer: privatePeer)
             }
         }
     }
@@ -199,17 +211,19 @@ final class HTTPServer: @unchecked Sendable {
 
     // MARK: - responses
 
-    private func handle(_ request: Request, on connection: Connection) async {
-        switch await handler(request) {
+    private func handle(_ request: Request, on connection: Connection, privatePeer: Bool) async {
+        switch await handler(request, privatePeer) {
         case .respond(let response):
             send(response, on: connection, headOnly: request.method == "HEAD")
-        case .upgrade(let session):
+        case .upgrade(let protocolName, let session):
             guard request.header("upgrade")?.lowercased() == "websocket", let key = request.header("sec-websocket-key") else {
                 send(.text("upgrade failed", status: 400), on: connection, headOnly: false)
                 return
             }
             let accept = webSocketAccept(key)
-            let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+            var head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n"
+            if let protocolName { head += "Sec-WebSocket-Protocol: \(protocolName)\r\n" }
+            head += "\r\n"
             connection.send(Data(head.utf8))
             session(WebSocket(connection: connection, queue: queue))
         }
@@ -232,7 +246,9 @@ final class HTTPServer: @unchecked Sendable {
         case 200: "OK"
         case 201: "Created"
         case 204: "No Content"
+        case 303: "See Other"
         case 400: "Bad Request"
+        case 401: "Unauthorized"
         case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"

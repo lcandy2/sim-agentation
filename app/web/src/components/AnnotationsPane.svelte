@@ -1,5 +1,7 @@
 <script>
   import { ui, copyPending, clearDone, deleteAllAnnotations } from '../lib/app.svelte.js';
+  import { signIn, sendRestoredToAgent } from '../lib/signIn.svelte.js';
+  import TextButton from './TextButton.svelte';
   import { icon } from '../lib/icons.js';
   import AnnotationCard from './AnnotationCard.svelte';
   import ConfirmSheet from './ConfirmSheet.svelte';
@@ -18,6 +20,13 @@
     <h3>Design Mode</h3>
     <p>Click an element or drag a box around anything, then write what should change.</p>
     <p class="keys"><kbd>⇧</kbd> add <kbd>↑</kbd> parent <kbd>↓</kbd> back <kbd>esc</kbd> leave</p>
+  </div>
+{/if}
+{#if signIn.awaitingReview}
+  <div class="review-notice" role="status">
+    <h3>{signIn.awaitingReview === 1 ? '1 Earlier Annotation' : `${signIn.awaitingReview} Earlier Annotations`}</h3>
+    <p>Saved before SimAgentation restarted. Check the list below, delete anything you didn’t write, then send the rest to your agent.</p>
+    <TextButton onclick={sendRestoredToAgent}>Send to Agent</TextButton>
   </div>
 {/if}
 {#if newestFirst.length}
@@ -47,3 +56,9 @@
     close={() => (confirming = false)}
   />
 {/if}
+
+<style>
+  .review-notice { margin: 0 12px 12px; padding: 12px 14px; border-radius: 12px; background: var(--hover); display: grid; gap: 4px; font-size: 12px; line-height: 16px; }
+  .review-notice h3 { margin: 0; font-size: 12px; line-height: 15px; font-weight: 600; }
+  .review-notice p { margin: 0 0 6px; color: var(--secondary); }
+</style>

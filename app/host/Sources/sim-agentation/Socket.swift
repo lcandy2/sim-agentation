@@ -1,9 +1,9 @@
 import Foundation
 #if canImport(Glibc)
 import Glibc
-private let streamSocket = Int32(SOCK_STREAM.rawValue)
+let streamSocket = Int32(SOCK_STREAM.rawValue)
 #else
-private let streamSocket = SOCK_STREAM
+let streamSocket = SOCK_STREAM
 #endif
 
 // Plain BSD sockets driven by dispatch sources. Network.framework's listener
@@ -16,30 +16,77 @@ struct SocketError: Error, CustomStringConvertible {
     var description: String { String(cString: strerror(code)) }
 }
 
-/// Accepts connections on 127.0.0.1:port.
 final class Listener: @unchecked Sendable {
     private let fd: Int32
     private let source: DispatchSourceRead
 
-    init(port: UInt16, queue: DispatchQueue, accept: @escaping @Sendable (Connection) -> Void) throws {
-        let fd = socket(AF_INET, streamSocket, 0)
-        guard fd >= 0 else { throw SocketError(code: errno) }
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in()
-        #if !os(Linux)
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        #endif
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    convenience init(port: UInt16, queue: DispatchQueue, accept: @escaping @Sendable (Connection) -> Void) throws {
+        try self.init(family: AF_INET, queue: queue, accept: accept) { fd in
+            var on: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+            var address = sockaddr_in()
+            #if !os(Linux)
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            return withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
         }
-        guard bound == 0, listen(fd, SOMAXCONN) == 0 else {
-            let code = errno
+    }
+
+    convenience init(ipv6Port: UInt16, queue: DispatchQueue, accept: @escaping @Sendable (Connection) -> Void) throws {
+        try self.init(family: AF_INET6, queue: queue, accept: accept) { fd in
+            var enabled: Int32 = 1
+            let size = socklen_t(MemoryLayout<Int32>.size)
+            guard setsockopt(fd, Int32(IPPROTO_IPV6), IPV6_V6ONLY, &enabled, size) == 0 else {
+                throw SocketError(code: errno)
+            }
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled, size)
+            var address = sockaddr_in6()
+            #if !os(Linux)
+            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            #endif
+            address.sin6_family = sa_family_t(AF_INET6)
+            address.sin6_port = ipv6Port.bigEndian
+            address.sin6_addr = in6addr_loopback
+            return withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+            }
+        }
+    }
+
+    convenience init(local: LocalAccess, queue: DispatchQueue, accept: @escaping @Sendable (Connection) -> Void) throws {
+        try local.ensureDirectory(create: true)
+        var previous = stat()
+        if lstat(local.path, &previous) == 0 {
+            guard previous.st_mode & mode_t(S_IFMT) == mode_t(S_IFSOCK), previous.st_uid == local.owner else {
+                throw SocketError(code: EACCES)
+            }
+            guard unlink(local.path) == 0 else { throw SocketError(code: errno) }
+        } else if errno != ENOENT {
+            throw SocketError(code: errno)
+        }
+        try self.init(family: AF_UNIX, queue: queue, local: local, accept: accept) { fd in
+            try local.withAddress { bind(fd, $0, $1) }
+        }
+    }
+
+    private init(
+        family: Int32, queue: DispatchQueue, local: LocalAccess? = nil,
+        accept: @escaping @Sendable (Connection) -> Void, bindSocket: (Int32) throws -> Int32
+    ) throws {
+        let fd = socket(family, streamSocket, 0)
+        guard fd >= 0 else { throw SocketError(code: errno) }
+        do {
+            guard try bindSocket(fd) == 0, listen(fd, SOMAXCONN) == 0 else {
+                throw SocketError(code: errno)
+            }
+        } catch {
             close(fd)
-            throw SocketError(code: code)
+            throw error
         }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         self.fd = fd
@@ -48,6 +95,10 @@ final class Listener: @unchecked Sendable {
             while true {
                 let client = acceptConnection(fd)
                 guard client >= 0 else { break }
+                if let local, !local.verifiedPeer(client) {
+                    close(client)
+                    continue
+                }
                 accept(Connection(fd: client, queue: queue))
             }
         }
@@ -111,6 +162,20 @@ final class Connection: @unchecked Sendable {
             guard !self.closed else { return completion(SocketError(code: ECANCELED)) }
             self.outbox.append((data, completion))
             self.flush()
+        }
+    }
+
+    var peerPort: UInt16? {
+        var address = sockaddr_storage()
+        var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        return withUnsafeMutablePointer(to: &address) { storage in
+            let found = storage.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+            guard found == 0 else { return nil }
+            switch Int32(storage.pointee.ss_family) {
+            case AF_INET: return storage.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) }
+            case AF_INET6: return storage.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin6_port) }
+            default: return nil
+            }
         }
     }
 

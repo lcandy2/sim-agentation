@@ -156,13 +156,39 @@ export function attachStage({ canvas, overlay, float, stage, previewInfo }) {
 
 // ---------- stream ----------
 
-function connect(udid) {
+let streamRequest;
+let streamRetry;
+
+function retryStream(udid) {
+  setStatus('Disconnected');
+  streamRetry = setTimeout(() => connect(udid), 1500);
+}
+
+async function connect(udid) {
   stopStream();
   setStatus('Connecting…');
+  const request = new AbortController();
+  streamRequest = request;
+  const { token, retry } = await fetch('/api/stream-access', { signal: request.signal })
+    .then(async (response) => ({
+      token: response.ok ? await response.text() : null,
+      retry: response.status >= 500,
+    }))
+    .catch(() => ({ token: null, retry: true }));
+  if (streamRequest !== request) return;
+  streamRequest = null;
+  if (retry) {
+    retryStream(udid);
+    return;
+  }
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) {
+    setStatus('Could not authorize the simulator stream');
+    return;
+  }
   restart(rt.auto);
   settleStream();
   const { format, scale, bitrate, fpsTarget } = ui.stream;
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${encodeURIComponent(udid)}?format=${format}&scale=${scale}&bitrate=${bitrate}&fps=${fpsTarget}`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${encodeURIComponent(udid)}?format=${format}&scale=${scale}&bitrate=${bitrate}&fps=${fpsTarget}`, ['sim-agentation', token]);
   ws.binaryType = 'arraybuffer';
   rt.ws = ws;
   const newDecoder = () =>
@@ -227,13 +253,15 @@ function connect(udid) {
   ws.onclose = () => {
     if (rt.ws === ws) {
       ui.live = false;
-      setStatus('Disconnected');
-      setTimeout(() => rt.ws === ws && connect(udid), 1500);
+      retryStream(udid);
     }
   };
 }
 
 function stopStream() {
+  clearTimeout(streamRetry);
+  streamRequest?.abort();
+  streamRequest = null;
   const ws = rt.ws;
   rt.ws = null;
   clearInterval(rt.watchdog);

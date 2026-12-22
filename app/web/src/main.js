@@ -8,7 +8,7 @@ import './style.css';
 // WebSocket. Only DEV, a fixed loopback address, is ever loaded from, and
 // anything else there can't answer the token (see vite.config.js). Keep DEV
 // in step with vite.config.js.
-const DEV = 'http://localhost:38472';
+const DEV = 'http://127.0.0.1:38472';
 
 async function handOverToDevServer() {
   if (!import.meta.env.PROD) return false; // already the dev server's page

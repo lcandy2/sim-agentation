@@ -19,9 +19,13 @@ final class AppServer: @unchecked Sendable {
 
     // Only this UI may talk to us. Host stops DNS rebinding; Origin stops other
     // pages in the user's browser (WebSockets and "simple" POSTs skip CORS).
-    // Non-browser clients such as the MCP server send no Origin and are allowed.
     private let localHosts: Set<String>
     private let localOrigins: Set<String>
+    private let browserAccess: BrowserAccess
+    private let pairing: PairingApproval
+    #if os(macOS)
+    private let signIn: BrowserSignIn
+    #endif
 
     /// Screenshots and recordings saved to the Desktop, by id: only these can be revealed.
     private var savedFiles: [String: String] = [:]
@@ -31,12 +35,19 @@ final class AppServer: @unchecked Sendable {
     private var appearances: [String: String] = [:]
     #endif
 
-    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?) {
+    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?, browserAccess: BrowserAccess, pairing: PairingApproval, savedBrowsers: String) {
         self.port = port
         self.store = store
         self.chrome = chrome
         self.dist = dist
-        let loopback = ["localhost:\(port)", "127.0.0.1:\(port)"]
+        self.browserAccess = browserAccess
+        self.pairing = pairing
+        #if os(macOS)
+        signIn = BrowserSignIn(
+            sessions: BrowserSessions(directory: savedBrowsers, now: { Date() }), inspector: BrowserInspector(serverPort: port), approval: pairing
+        )
+        #endif
+        let loopback = ["localhost:\(port)", "127.0.0.1:\(port)", "[::1]:\(port)"]
         let extra = Config.extraOrigins
         let extraHosts = extra.compactMap { origin -> String? in
             guard let url = URL(string: origin), let host = url.host else { return nil }
@@ -90,6 +101,9 @@ final class AppServer: @unchecked Sendable {
         if let origin = req.header("origin"), !origin.isEmpty, !localOrigins.contains(origin) {
             return Self.text("forbidden origin", status: 403)
         }
+        if let site = req.header("sec-fetch-site"), site == "same-site" || site == "cross-site", req.header("sec-fetch-mode") != "navigate" {
+            return Self.text("forbidden origin", status: 403)
+        }
         let writes = req.method == "POST" || req.method == "PATCH"
         if writes && !(req.header("content-type")?.hasPrefix("application/json") ?? false) {
             return Self.text("expected application/json", status: 415)
@@ -99,18 +113,42 @@ final class AppServer: @unchecked Sendable {
 
     // MARK: - routing
 
-    func handle(_ req: Request) async -> HTTPServer.Outcome {
+    func handle(_ req: Request, privatePeer: Bool) async -> HTTPServer.Outcome {
         let path = req.path
         let parts = path.split(separator: "/").map(String.init)
         func part(_ i: Int) -> String? { i < parts.count ? parts[i] : nil }
         if let forbidden = rejectForeign(req) { return .respond(forbidden) }
+        let upgrade = part(0) == "ws" && req.method == "GET" && req.header("upgrade")?.lowercased() == "websocket"
+        let streamAuthorized = upgrade && req.header("origin").map(localOrigins.contains) == true
+            && browserAccess.allowsStream(req.header("sec-websocket-protocol"))
+        if privatePeer {
+            guard Self.privateChannelServes(req.method, parts) else { return .respond(Self.notFound) }
+            if path == "/pair" { return .respond(await pair()) }
+        } else if !streamAuthorized {
+            if let answer = await signInAnswer(req) { return .respond(answer) }
+        }
+        let reader: Store.Reader = privatePeer ? .agent : .page
+
+        if path == "/api/annotations/restored" && req.method == "GET" {
+            return .respond(Self.json(JSONObject(["awaiting": .number(Double(store.awaitingReview))])))
+        }
+        if path == "/api/annotations/restored" && req.method == "POST" {
+            store.releaseRestored()
+            return .respond(Self.json(JSONObject(["ok": .bool(true)])))
+        }
+
+        if path == "/api/stream-access" && req.method == "GET" {
+            return .respond(Response(
+                status: 200, headers: ["Cache-Control": "no-store"], body: Data(browserAccess.streamToken.utf8)
+            ))
+        }
 
         do {
             // no-store: the UI changes often during development and stale modules break it silently.
             let fresh = ["Cache-Control": "no-store"]
             // The Vite build of web/.
             if let dist {
-                if path == "/" || path == "/index.html" { return .respond(await Self.file(Path.join(dist, "index.html"), fresh)) }
+                if path == "/" || path == "/index.html" { return .respond(await Self.file(Path.join(dist, "index.html"), fresh.merging(["Content-Security-Policy": "frame-ancestors 'self'"]) { _, new in new })) }
                 if part(0) == "assets" && parts.count >= 2 {
                     guard let relative = Self.safeRelativePath(parts.dropFirst()) else { return .respond(Self.notFound) }
                     return .respond(await Self.file(Path.join(dist, "assets", relative), fresh))
@@ -119,23 +157,24 @@ final class AppServer: @unchecked Sendable {
             // Image names carry the annotation id and never change.
             if part(0) == "images" && parts.count == 2 {
                 guard Self.safeSegment(parts[1]) else { return .respond(Self.notFound) }
-                return .respond(await Self.file(Path.join(store.images, parts[1]), ["Cache-Control": "private, max-age=31536000, immutable"]))
+                return .respond(await Self.file(Path.join(store.images, parts[1]), fresh))
             }
 
             // The simulator stream: screen frames out, input and describe_ui in.
-            if part(0) == "ws", let udid = part(1) {
+            if upgrade, let udid = part(1) {
                 var options = StreamOptions()
                 if let format = req.queryValue("format").flatMap(StreamFormat.init(rawValue:)) { options.format = format }
                 if let fps = req.queryValue("fps").flatMap(Int.init), fps > 0 { options.fps = min(fps, 120) }
                 if let bps = req.queryValue("bitrate").flatMap(Int.init), bps > 0 { options.bitrate = bps }
                 if let scale = req.queryValue("scale").flatMap(Int.init), scale > 0 { options.scale = min(scale, 4) }
                 let chosen = options
+                let selectedProtocol = streamAuthorized ? BrowserAccess.streamProtocol : nil
                 #if os(macOS)
                 // More than one integrated panel (iPhone Duo): follow the hinge.
                 let foldable = Foldable(udid: udid, panels: (try? await chrome.panels(for: udid)) ?? [])
-                return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen, foldable: foldable).start() }
+                return .upgrade(protocolName: selectedProtocol) { socket in DeviceSession(udid: udid, socket: socket, options: chosen, foldable: foldable).start() }
                 #else
-                return .upgrade { socket in DeviceSession(udid: udid, socket: socket, options: chosen).start() }
+                return .upgrade(protocolName: selectedProtocol) { socket in DeviceSession(udid: udid, socket: socket, options: chosen).start() }
                 #endif
             }
 
@@ -236,7 +275,8 @@ final class AppServer: @unchecked Sendable {
             }
             if path == "/api/sdk" { return .respond(await sdkSnapshot()) }
             if path == "/api/annotations" && req.method == "GET" {
-                return .respond(Self.json(.array(store.list(status: req.queryValue("status")).map(JSON.object))))
+                let list = try store.list(status: req.queryValue("status"), for: reader)
+                return .respond(Self.json(.array(list.map(JSON.object))))
             }
             if path == "/api/annotations" && req.method == "POST" {
                 return .respond(Self.json(try await createAnnotation(try Self.parseBody(req.body)), status: 201))
@@ -254,11 +294,11 @@ final class AppServer: @unchecked Sendable {
                 let timeout = min(requested > 0 ? requested : 60, 110) // seconds
                 let deadline = ContinuousClock.now + .milliseconds(Int64((timeout * 1000).rounded(.down)))
                 while true {
-                    let (pending, version) = store.pending()
+                    let (pending, version) = store.pending(for: reader)
                     if !pending.isEmpty || ContinuousClock.now >= deadline { break }
                     await store.waitForChange(since: version, until: deadline)
                 }
-                return .respond(Self.json(.array(store.list(status: "pending").map(JSON.object))))
+                return .respond(Self.json(.array(store.pending(for: reader).list.map(JSON.object))))
             }
             // For the MCP server's push: the pending annotations once anything
             // changes after `since` (a version from an earlier answer), or at
@@ -269,11 +309,11 @@ final class AppServer: @unchecked Sendable {
                     let timeout = min(requested > 0 ? requested : 60, 110) // seconds
                     await store.waitForChange(since: since, until: ContinuousClock.now + .milliseconds(Int64((timeout * 1000).rounded(.down))))
                 }
-                let (pending, version) = store.pending()
+                let (pending, version) = store.pending(for: reader)
                 return .respond(Self.json(JSONObject(["version": .number(Double(version)), "pending": .array(pending.map(JSON.object))])))
             }
             if part(0) == "api" && part(1) == "annotations", let id = part(2) {
-                guard let a = store.get(id) else { return .respond(Self.json(JSONObject(["error": .string("not found")]), status: 404)) }
+                guard let a = store.get(id, for: reader) else { return .respond(Self.json(JSONObject(["error": .string("not found")]), status: 404)) }
                 let fullId = a["id"]?.stringValue ?? id
                 if req.method == "GET" {
                     var withMarkdown = a
@@ -284,6 +324,9 @@ final class AppServer: @unchecked Sendable {
                 if req.method == "PATCH" {
                     let body = try Self.parseBody(req.body)
                     let (patch, reply) = try Self.parsePatch(body)
+                    if reader == .agent, body["comment"] != nil || JS.same(reply?["from"]?.stringValue, "human") {
+                        throw BadRequest("only the signed-in page can write as the user")
+                    }
                     let updated = try store.update(fullId, patch: patch, reply: reply, by: body["by"]?.stringValue)
                     return .respond(Self.json(updated.map(JSON.object) ?? .null))
                 }
@@ -296,7 +339,63 @@ final class AppServer: @unchecked Sendable {
             return .respond(Self.notFound)
         } catch {
             let bad = error is BadRequest || error is BodySyntaxError
-            return .respond(Self.json(JSONObject(["error": .string(Self.message(error))]), status: error is Store.Taken ? 409 : bad ? 400 : 500))
+            return .respond(Self.json(JSONObject(["error": .string(Self.message(error))]), status: error is Store.Taken || error is Store.AwaitingReview ? 409 : bad ? 400 : 500))
+        }
+    }
+
+    private static func privateChannelServes(_ method: String, _ parts: [String]) -> Bool {
+        switch (method, parts) {
+        case ("GET", ["pair"]), ("GET", ["api", "annotations"]), ("GET", ["api", "wait"]), ("GET", ["api", "changes"]):
+            return true
+        case ("PATCH", _):
+            return parts.count == 3 && parts[0] == "api" && parts[1] == "annotations"
+        default:
+            return false
+        }
+    }
+
+    private func signInAnswer(_ req: Request) async -> Response? {
+        let knowsPassword = browserAccess.allows(req.header("authorization"))
+        if knowsPassword && req.path == "/api/session" && req.method == "GET" {
+            return Self.json(JSONObject(["kind": .string("password"), "browser": .null]))
+        }
+        let challenge = BrowserAccess.challenge(pairCommand: Config.pairCommand(port: port))
+        #if os(macOS)
+        if req.path == "/password" {
+            return knowsPassword ? Response(status: 303, headers: ["Location": "/", "Cache-Control": "no-store"], body: Data()) : challenge
+        }
+        if req.path == "/api/sign-in" { return req.method == "POST" ? await signIn.signIn(req) : await signIn.options(for: req) }
+
+        let session = knowsPassword ? nil : await signIn.session(for: req)
+        if req.path == "/api/session" && req.method == "GET", let session {
+            return Self.json(JSONObject(["kind": .string(session.kind.rawValue), "browser": .string(session.browser.name)]))
+        }
+        if req.path == "/api/session" && req.method == "DELETE", session != nil {
+            do { return try await signIn.signOut(req) } catch { return Self.text(Self.message(error), status: 500) }
+        }
+        if knowsPassword || session != nil { return nil }
+
+        guard req.header("sec-fetch-mode") != nil else { return challenge }
+        guard req.header("sec-fetch-dest") == "document", let dist else { return Self.text("signed out", status: 401) }
+        var page = await Self.file(Path.join(dist, "sign-in.html"), ["Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"])
+        guard page.status == 200 else { return challenge }
+        page.status = 401
+        return page
+        #else
+        return knowsPassword ? nil : challenge
+        #endif
+    }
+
+    private func pair() async -> Response {
+        switch await pairing.request(reason: "show the password that signs in to its page") {
+        case .approved:
+            return Response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(browserAccess.password.utf8))
+        case .declined:
+            return Self.text("the request was not approved", status: 403)
+        case .busy:
+            return Self.text("another request is waiting for approval on this Mac; if you didn't start it, cancel it", status: 409)
+        case .unavailable(let reason):
+            return Self.text("this Mac can't ask for your approval (\(reason)); start the host from the Mac's own desktop, or over Screen Sharing", status: 503)
         }
     }
 

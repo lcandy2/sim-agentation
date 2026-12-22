@@ -41,6 +41,12 @@ enum Config {
         .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
         .filter { $0.hasPrefix("http://") || $0.hasPrefix("https://") }
 
+    static let savedBrowsersDirectory: String = Path.join(
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? Path.join(homeDirectory, "Library/Application Support"),
+        "sim-agentation/browsers"
+    )
+
     /// SimAgentationPlus, the optional in-app SDK.
     static let sdkURL: String = env("SIM_AGENTATION_SDK_URL") ?? "http://127.0.0.1:38471"
 
@@ -50,6 +56,11 @@ enum Config {
     static var executablePath: String {
         let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+
+    static func pairCommand(port: UInt16) -> String {
+        let quoted = "'" + executablePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return port == 38470 ? "\(quoted) pair" : "\(quoted) pair --port \(port)"
     }
 
     /// The web UI's source: SIM_AGENTATION_WEB, else the `web/` directory
