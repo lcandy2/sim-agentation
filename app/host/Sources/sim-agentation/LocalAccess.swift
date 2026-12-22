@@ -46,6 +46,9 @@ struct LocalAccess: Sendable {
     let directory: String
     let owner: uid_t
     let port: UInt16
+    #if os(macOS)
+    let build: CodeIdentity
+    #endif
 
     var path: String { Path.join(directory, "\(port).s") }
 
@@ -132,6 +135,9 @@ struct LocalAccess: Sendable {
         #endif
         guard try withAddress({ connect(fd, $0, $1) }) == 0 else { throw SocketError(code: errno) }
         guard verifiedPeer(fd) else { throw SocketError(code: EACCES) }
+        #if os(macOS)
+        try build.verifyPeer(of: fd)
+        #endif
         try request.withUnsafeBytes { bytes in
             var sent = 0
             while sent < bytes.count {

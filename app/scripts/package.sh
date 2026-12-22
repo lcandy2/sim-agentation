@@ -17,6 +17,7 @@ swift build -c release --package-path app/host --arch arm64
 
 mkdir -p "$stage/bin" "$stage/web" "$stage/host/Guest" "$stage/licenses" dist
 cp app/host/.build/release/sim-agentation "$stage/bin/"
+codesign --force --sign - --options runtime "$stage/bin/sim-agentation"
 cp -R app/web/dist "$stage/web/dist"
 cp app/web/index.html "$stage/web/"          # what the binary looks for to find web/
 cp -R app/host/Guest/HingeControl "$stage/host/Guest/"

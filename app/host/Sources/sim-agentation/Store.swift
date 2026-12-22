@@ -14,6 +14,8 @@ final class Store: @unchecked Sendable {
 
     private let lock = NSLock()
     private var annotations: [JSONObject] = []
+    private var restoredAwaitSignIn = false
+    private var addedSinceStart: Set<String> = []
     private var version = 0
     private var waiters: [UUID: (CheckedContinuation<Void, Never>, Task<Void, Never>?)] = [:]
 
@@ -23,6 +25,31 @@ final class Store: @unchecked Sendable {
         images = Path.join(home, "images")
         try? FileManager.default.createDirectory(atPath: images, withIntermediateDirectories: true)
         annotations = load()
+        restoredAwaitSignIn = !annotations.isEmpty
+    }
+
+    enum Reader { case page, agent }
+
+    struct AwaitingSignIn: Error, CustomStringConvertible {
+        let description = "Annotations from before the host restarted are waiting for the user to sign in to the page again."
+    }
+
+    func releaseRestored() {
+        locked {
+            guard restoredAwaitSignIn else { return }
+            restoredAwaitSignIn = false
+            announceChange()
+        }
+    }
+
+    private func canRead(_ annotation: JSONObject, as reader: Reader) -> Bool {
+        guard reader == .agent, restoredAwaitSignIn else { return true }
+        guard let id = annotation["id"]?.stringValue else { return false }
+        return addedSinceStart.contains(id)
+    }
+
+    private func readable(by reader: Reader) -> [JSONObject] {
+        annotations.filter { canRead($0, as: reader) }
     }
 
     private func load() -> [JSONObject] {
@@ -54,6 +81,10 @@ final class Store: @unchecked Sendable {
         guard rename(tmp, file) == 0 else {
             throw StoreError(description: "could not rename \(tmp): \(String(cString: strerror(errno)))")
         }
+        announceChange()
+    }
+
+    private func announceChange() {
         version += 1
         let woken = waiters
         waiters = [:]
@@ -69,21 +100,29 @@ final class Store: @unchecked Sendable {
         return try body()
     }
 
-    func list(status: String? = nil) -> [JSONObject] {
-        locked {
-            guard let status, !status.isEmpty else { return annotations }
-            return annotations.filter { JS.same($0["status"]?.stringValue, status) }
+    func list(status: String? = nil, for reader: Reader) throws -> [JSONObject] {
+        try locked {
+            func matching(_ list: [JSONObject]) -> [JSONObject] {
+                guard let status, !status.isEmpty else { return list }
+                return list.filter { JS.same($0["status"]?.stringValue, status) }
+            }
+            let found = matching(readable(by: reader))
+            if found.isEmpty, !matching(annotations).isEmpty { throw AwaitingSignIn() }
+            return found
         }
     }
 
     /// Pending annotations and the version they were read at, for `waitForChange`.
-    func pending() -> (list: [JSONObject], version: Int) {
-        locked { (annotations.filter { JS.same($0["status"]?.stringValue, "pending") }, version) }
+    func pending(for reader: Reader) -> (list: [JSONObject], version: Int) {
+        locked { (readable(by: reader).filter { JS.same($0["status"]?.stringValue, "pending") }, version) }
     }
 
     /// By full id, or by a prefix of at least 4 characters that matches exactly one annotation.
-    func get(_ id: String) -> JSONObject? {
-        locked { index(of: id).map { annotations[$0] } }
+    func get(_ id: String, for reader: Reader) -> JSONObject? {
+        locked {
+            guard let annotation = index(of: id).map({ annotations[$0] }), canRead(annotation, as: reader) else { return nil }
+            return annotation
+        }
     }
 
     private func index(of id: String) -> Int? {
@@ -100,6 +139,7 @@ final class Store: @unchecked Sendable {
     func add(_ annotation: JSONObject) throws -> JSONObject {
         try locked {
             annotations.append(annotation)
+            if let id = annotation["id"]?.stringValue { addedSinceStart.insert(id) }
             try save()
             return annotation
         }

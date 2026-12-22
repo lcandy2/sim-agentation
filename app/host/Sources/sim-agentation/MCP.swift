@@ -319,14 +319,21 @@ final class MCPServer: @unchecked Sendable {
 
     /// Starts `sim-agentation serve` from this executable if nothing answers.
     private func ensureServer() async throws {
-        let probe = try url("/api/annotations?status=pending")
-        if let (status, _) = try? await local.request(probe, timeout: 1), status == 200 { return }
+        if try await hostAnswers() { return }
         spawnServer()
         for _ in 0..<40 {
             try await Task.sleep(for: .milliseconds(250))
-            if let (status, _) = try? await local.request(probe, timeout: 1), status == 200 { return }
+            if try await hostAnswers() { return }
         }
         throw ToolError(description: "No authenticated local host is available on port \(port).")
+    }
+
+    private func hostAnswers() async throws -> Bool {
+        do {
+            return try await local.request(url("/api/changes"), timeout: 1).0 == 200
+        } catch is SocketError {
+            return false
+        }
     }
 
     /// Detached: its own session, stdio on /dev/null, no inherited descriptors,

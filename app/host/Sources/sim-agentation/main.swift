@@ -41,7 +41,16 @@ func localAccess() -> LocalAccess {
     #else
     let temporaryDirectory = "/tmp"
     #endif
-    return LocalAccess(directory: Path.join(temporaryDirectory, "sa-\(owner)"), owner: owner, port: port)
+    let directory = Path.join(temporaryDirectory, "sa-\(owner)")
+    #if os(macOS)
+    do {
+        return LocalAccess(directory: directory, owner: owner, port: port, build: try CodeIdentity.current())
+    } catch {
+        fail("sim-agentation: \(error)")
+    }
+    #else
+    return LocalAccess(directory: directory, owner: owner, port: port)
+    #endif
 }
 
 switch command {
@@ -54,7 +63,7 @@ case "serve":
     let dist = Config.webDirectory.map { Path.join($0, "dist") }
     let app = AppServer(
         port: port, store: store, chrome: ChromeService(cache: Path.join(Config.cacheDirectory, "chrome")),
-        dist: dist, browserAccess: browserAccess
+        dist: dist, browserAccess: browserAccess, pairing: PairingApproval(owner: local.owner)
     )
     let server = HTTPServer(local: local) { request, privatePeer in
         await app.handle(request, privatePeer: privatePeer)
@@ -88,10 +97,14 @@ case "serve":
 case "pair":
     let local = localAccess()
     let url = URL(string: "http://127.0.0.1:\(local.port)/pair")!
+    #if os(macOS)
+    FileHandle.standardError.write(Data("Approve the request on your Mac to see the password.\n".utf8))
+    #endif
     do {
-        let (status, password) = try await local.request(url, timeout: 2)
-        guard status == 200 else { fail("sim-agentation: host rejected pairing (HTTP \(status))") }
-        print(String(decoding: password, as: UTF8.self))
+        let (status, body) = try await local.request(url, timeout: 70)
+        let answer = String(decoding: body, as: UTF8.self)
+        guard status == 200 else { fail("sim-agentation: \(answer)") }
+        print(answer)
     } catch {
         fail("sim-agentation: could not get a password from the local host (\(error))")
     }
