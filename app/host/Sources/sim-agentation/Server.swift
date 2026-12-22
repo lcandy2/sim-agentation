@@ -576,8 +576,13 @@ final class AppServer: @unchecked Sendable {
 
     private func sdkSnapshot() async -> Response {
         guard let url = URL(string: "\(Config.sdkURL)/snapshot"),
-              let (data, response) = try? await sdkSession.data(from: url),
-              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+              let credentials = SDKCredentials.newest(port: url.port ?? 80, in: SDKCredentials.directories)
+        else { return Response(status: 204, headers: [:], body: Data()) }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(credentials.request)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await sdkSession.data(for: request),
+              let answer = response as? HTTPURLResponse, (200..<300).contains(answer.statusCode),
+              answer.value(forHTTPHeaderField: "SimAgentation-Token") == credentials.response,
               let snapshot = try? JSON.parse(data)
         else { return Response(status: 204, headers: [:], body: Data()) }
         return Self.json(snapshot)

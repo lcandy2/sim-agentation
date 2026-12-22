@@ -1,4 +1,5 @@
 ---
+
 name: sim-agentation-sdk
 description: Add the SimAgentationPlus SDK to an Apple app, so the annotations a user draws in SimAgentation carry the exact Swift file and line of each tagged view, the app's real view tree and its bundle ID. Covers adding the Swift package (Package.swift, XcodeGen, Tuist or a plain .xcodeproj), starting the inspector with .simAgentation(), and choosing where .simTag() goes. Use this whenever the user wants to install, integrate or set up SimAgentationPlus or "the SimAgentation SDK", asks why their annotations have no Source line or how to make selections more precise, mentions .simTag() or .simAgentation(), or wants more views tagged in an app that already has the SDK.
 ---
@@ -11,14 +12,16 @@ Everything in the SDK compiles out of Release builds: `.simAgentation()` and `.s
 
 ## Facts to work from
 
-| | |
-|---|---|
-| Package URL | `https://github.com/lcandy2/sim-agentation` |
-| Version | from `0.1.1` (up to next major) |
-| Package identity | `sim-agentation` |
-| Product and module | `SimAgentationPlus` (the package's only library) |
-| Platforms | iOS and iPadOS 17, Mac Catalyst 17, macOS 14, tvOS 17, watchOS 10, visionOS 1 |
-| Inspector | HTTP on `127.0.0.1:38471`, Debug builds only |
+|                    |                                                                               |
+| ------------------ | ----------------------------------------------------------------------------- |
+| Package URL        | `https://github.com/lcandy2/sim-agentation`                                   |
+| Version            | from `0.1.1` (up to next major)                                               |
+| Package identity   | `sim-agentation`                                                              |
+| Product and module | `SimAgentationPlus` (the package's only library)                              |
+| Platforms          | iOS and iPadOS 17, Mac Catalyst 17, macOS 14, tvOS 17, watchOS 10, visionOS 1 |
+| Inspector          | HTTP on `127.0.0.1:38471`, Debug builds only                                  |
+
+Requests to the inspector need the credentials it writes at each launch to `~/Library/Caches/sim-agentation/sdk/38471.json` on the Mac, which only the user can read.
 
 On iOS, iPadOS, Mac Catalyst, tvOS and visionOS the SDK reports views, layers and tags. On macOS and watchOS there are no UIKit views to walk, so it reports `.simTag()` views only.
 
@@ -124,12 +127,13 @@ A SwiftUI view hosted in UIKit is tagged on the SwiftUI side: `UIHostingControll
 2. Run it, then ask the inspector for its snapshot. The tags you added appear with their names, files and lines:
 
    ```sh
-   curl -s http://127.0.0.1:38471/snapshot | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['bundleId']); [print(t['name'], t['file'], t['line']) for t in d['tags']]"
+   token=$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/Library/Caches/sim-agentation/sdk/38471.json')))['request'])")
+   curl -s -H "Authorization: Bearer $token" http://127.0.0.1:38471/snapshot | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['bundleId']); [print(t['name'], t['file'], t['line']) for t in d['tags']]"
    ```
 
    Only tags on screen are listed, so open the screens you tagged.
 3. In SimAgentation, the header reads `Frozen · SDK` in Design Mode when the app in front has the SDK, and annotations gain **Source** lines.
 
-If nothing answers on 38471, the inspector didn't start: check that `.simAgentation()` is on a view that appears, that the build is Debug, and that no other app holds the port.
+If nothing answers on 38471, the inspector didn't start: check that `.simAgentation()` is on a view that appears, that the build is Debug, and that no other app holds the port. If the inspector answers but annotations have no **Source** lines, SimAgentation and the SDK are from different releases: update both.
 
 When you're done, tell the user which targets link the SDK, where the inspector starts, and which views you tagged.

@@ -15,7 +15,8 @@ public enum SimAgentation {
     @MainActor
     public static func start(port: UInt16? = nil) {
         #if DEBUG
-        InspectorServer.shared.start(port: port ?? defaultPort)
+        let homeDirectory = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
+        InspectorServer.shared.start(port: port ?? defaultPort, homeDirectory: homeDirectory)
         #endif
     }
 }
