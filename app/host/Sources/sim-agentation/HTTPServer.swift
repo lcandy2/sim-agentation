@@ -37,6 +37,9 @@ final class HTTPServer: @unchecked Sendable {
 
     typealias Handler = @Sendable (Request) async -> Outcome
 
+    private static let maximumHeadBytes = 64 << 10
+    private static let maximumBodyBytes = 128 << 20
+
     private let port: UInt16
     private let handler: Handler
     private let queue = DispatchQueue(label: "sim-agentation.http")
@@ -71,8 +74,11 @@ final class HTTPServer: @unchecked Sendable {
                 }
             case .incomplete:
                 break
+            case .invalid(let status):
+                self.send(.text(Self.reason(status), status: status), on: connection, headOnly: false)
+                return
             }
-            if done || error != nil || buffer.count > 128 << 20 {
+            if done || error != nil {
                 connection.cancel()
             } else {
                 self.readRequest(connection, buffer: buffer, sentContinue: sentContinue)
@@ -84,21 +90,32 @@ final class HTTPServer: @unchecked Sendable {
         case incomplete
         case awaitingBody(expectsContinue: Bool)
         case complete(Request)
+        case invalid(status: Int)
     }
 
     /// Returns a request once the headers and the whole body have arrived.
     private static func parse(_ buffer: Data) -> Parsed {
-        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
+        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            return buffer.count > maximumHeadBytes ? .invalid(status: 431) : .incomplete
+        }
+        guard end.lowerBound <= maximumHeadBytes else { return .invalid(status: 431) }
         let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
         var lines = head.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().split(separator: " ")
-        guard requestLine.count >= 2 else { return .incomplete }
+        guard requestLine.count >= 2 else { return .invalid(status: 400) }
         var headers: [String: String] = [:]
         for line in lines {
             guard let colon = line.firstIndex(of: ":") else { continue }
-            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            let name = line[..<colon].lowercased()
+            if name == "content-length", headers[name] != nil { return .invalid(status: 400) }
+            headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let length = Int(headers["content-length"] ?? "0") ?? 0
+        guard headers["transfer-encoding"] == nil else { return .invalid(status: 501) }
+        let declaredLength = headers["content-length"] ?? "0"
+        guard !declaredLength.isEmpty, declaredLength.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            return .invalid(status: 400)
+        }
+        guard let length = Int(declaredLength), length <= maximumBodyBytes else { return .invalid(status: 413) }
         let bodyStart = end.upperBound
         guard buffer.count - bodyStart >= length else {
             return .awaitingBody(expectsContinue: headers["expect"]?.lowercased() == "100-continue")
@@ -238,7 +255,9 @@ final class HTTPServer: @unchecked Sendable {
         case 405: "Method Not Allowed"
         case 413: "Payload Too Large"
         case 415: "Unsupported Media Type"
+        case 431: "Request Header Fields Too Large"
         case 500: "Internal Server Error"
+        case 501: "Not Implemented"
         default: status < 500 ? "Error" : "Internal Server Error"
         }
     }
@@ -248,6 +267,14 @@ final class HTTPServer: @unchecked Sendable {
 /// ping/pong and close. Client frames are masked; ours are not.
 final class WebSocket: @unchecked Sendable {
     enum Message: Sendable { case text(String), binary(Data) }
+
+    private enum Frame {
+        case incomplete
+        case tooLarge
+        case complete(opcode: UInt8, fin: Bool, payload: Data)
+    }
+
+    private static let maximumMessageBytes = 16 << 20
 
     private let connection: Connection
     private let queue: DispatchQueue
@@ -331,36 +358,51 @@ final class WebSocket: @unchecked Sendable {
         connection.receive(maximumLength: 1 << 20) { [weak self] data, done, error in
             guard let self else { return }
             if let data { self.buffer.append(data) }
-            while let (opcode, fin, payload) = self.nextFrame() { self.handle(opcode: opcode, fin: fin, payload: payload) }
+            self.handleBufferedFrames()
             if done || error != nil { self.finish(sendClose: false) } else if !self.closed { self.receive() }
         }
     }
 
-    private func nextFrame() -> (UInt8, Bool, Data)? {
+    private func handleBufferedFrames() {
+        while !closed {
+            switch nextFrame() {
+            case .incomplete:
+                return
+            case .tooLarge:
+                finish(sendClose: true)
+            case .complete(let opcode, let fin, let payload):
+                handle(opcode: opcode, fin: fin, payload: payload)
+            }
+        }
+    }
+
+    private func nextFrame() -> Frame {
         let bytes = [UInt8](buffer.prefix(14))
-        guard bytes.count >= 2 else { return nil }
+        guard bytes.count >= 2 else { return .incomplete }
         let fin = bytes[0] & 0x80 != 0
         let opcode = bytes[0] & 0x0F
         let masked = bytes[1] & 0x80 != 0
-        var length = Int(bytes[1] & 0x7F)
+        var declaredLength = UInt64(bytes[1] & 0x7F)
         var offset = 2
-        if length == 126 {
-            guard bytes.count >= 4 else { return nil }
-            length = Int(bytes[2]) << 8 | Int(bytes[3])
+        if declaredLength == 126 {
+            guard bytes.count >= 4 else { return .incomplete }
+            declaredLength = UInt64(bytes[2]) << 8 | UInt64(bytes[3])
             offset = 4
-        } else if length == 127 {
-            guard bytes.count >= 10 else { return nil }
-            length = bytes[2..<10].reduce(0) { $0 << 8 | Int($1) }
+        } else if declaredLength == 127 {
+            guard bytes.count >= 10 else { return .incomplete }
+            declaredLength = bytes[2..<10].reduce(0) { $0 << 8 | UInt64($1) }
             offset = 10
         }
+        guard declaredLength <= UInt64(Self.maximumMessageBytes - fragments.count) else { return .tooLarge }
+        let length = Int(declaredLength)
         let maskLength = masked ? 4 : 0
-        guard buffer.count >= offset + maskLength + length else { return nil }
+        guard buffer.count >= offset + maskLength + length else { return .incomplete }
         let start = buffer.startIndex
         let mask = masked ? [UInt8](buffer[(start + offset)..<(start + offset + 4)]) : []
         var payload = [UInt8](buffer[(start + offset + maskLength)..<(start + offset + maskLength + length)])
         if masked { for i in payload.indices { payload[i] ^= mask[i % 4] } }
         buffer.removeFirst(offset + maskLength + length)
-        return (opcode, fin, Data(payload))
+        return .complete(opcode: opcode, fin: fin, payload: Data(payload))
     }
 
     private func handle(opcode: UInt8, fin: Bool, payload: Data) {
