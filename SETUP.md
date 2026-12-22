@@ -102,7 +102,7 @@ If the user builds their own iOS app and it's in your workspace, annotations can
 
 Keep it to a few lines:
 
-1. Open http://localhost:38470. To sign in, run the command your agent gives you (the MCP server's instructions name it; with Homebrew it's `sim-agentation pair`), approve it with Touch ID or your Mac's password, and enter the username `sim-agentation` with the password it shows. Then pick a simulator.
+1. Open http://localhost:38470. The first time, click **Keep me signed in** and approve with Touch ID or your Mac's password; that browser then stays signed in. Then pick a simulator.
 2. Press ⇧⌘D for Design Mode. Click an element or drag a box, write what should change, and press ⌘↩.
 3. Ask you to "go through my simulator annotations", or to "watch for my annotations" and fix them as they arrive.
 

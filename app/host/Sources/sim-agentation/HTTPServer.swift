@@ -12,6 +12,7 @@ final class HTTPServer: @unchecked Sendable {
         let query: [(name: String, value: String)]
         let headers: [String: String] // lowercased names
         let body: Data
+        var clientPort: UInt16?
 
         func header(_ name: String) -> String? { headers[name.lowercased()] }
 
@@ -69,7 +70,9 @@ final class HTTPServer: @unchecked Sendable {
             if let data { buffer.append(data) }
             var sentContinue = sentContinue
             switch Self.parse(buffer) {
-            case .complete(let request):
+            case .complete(var request):
+                request.clientPort = connection.peerPort
+                let request = request
                 // Each request runs in its own task, so a long poll never holds up the others.
                 Task { await self.handle(request, on: connection, privatePeer: privatePeer) }
                 return
@@ -243,6 +246,7 @@ final class HTTPServer: @unchecked Sendable {
         case 200: "OK"
         case 201: "Created"
         case 204: "No Content"
+        case 303: "See Other"
         case 400: "Bad Request"
         case 401: "Unauthorized"
         case 403: "Forbidden"

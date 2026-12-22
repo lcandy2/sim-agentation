@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sign in to SimAgentation</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --window: #f5f5f5;
+        --card: #fff;
+        --text: rgba(0, 0, 0, 0.85);
+        --secondary: rgba(0, 0, 0, 0.56);
+        --line: rgba(0, 0, 0, 0.09);
+        --accent: #0a6ae8;
+        --warn: #a33a00;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --window: #1e1e1e;
+          --card: #2a2a2a;
+          --text: rgba(255, 255, 255, 0.88);
+          --secondary: rgba(255, 255, 255, 0.6);
+          --line: rgba(255, 255, 255, 0.12);
+          --accent: #2f7ff0;
+          --warn: #ffb07a;
+        }
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: var(--window);
+        color: var(--text);
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          system-ui,
+          sans-serif;
+      }
+      main {
+        box-sizing: border-box;
+        width: min(380px, calc(100vw - 32px));
+        padding: 28px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--card);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        line-height: 1.25;
+      }
+      p {
+        margin: 0 0 20px;
+        color: var(--secondary);
+      }
+      button {
+        display: block;
+        width: 100%;
+        min-height: 40px;
+        border: 0;
+        border-radius: 10px;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      button:focus-visible,
+      a:focus-visible {
+        outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
+        outline-offset: 2px;
+      }
+      #stay {
+        background: var(--accent);
+        color: #fff;
+      }
+      #guest {
+        margin-top: 8px;
+        background: transparent;
+        color: var(--text);
+      }
+      #status {
+        margin: 16px 0 0;
+        color: var(--text);
+      }
+      #status.problem {
+        color: var(--warn);
+      }
+      #status:empty {
+        display: none;
+      }
+      footer {
+        margin-top: 20px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        font-size: 13px;
+      }
+      a {
+        color: var(--secondary);
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Sign in to SimAgentation</h1>
+      <p id="intro">
+        Approve once with Touch ID or your Mac’s password. After that, this
+        browser stays signed in on this Mac.
+      </p>
+      <div id="actions">
+        <button id="stay" type="button">Keep me signed in</button>
+        <button id="guest" type="button">Just this time</button>
+      </div>
+      <p id="status" role="status"></p>
+      <footer><a href="/password">Use a password instead</a></footer>
+    </main>
+    <script>
+      const status = document.getElementById("status");
+      const buttons = [...document.querySelectorAll("button")];
+
+      function show(text, isProblem) {
+        status.textContent = text;
+        status.classList.toggle("problem", isProblem);
+      }
+
+      async function checkSession() {
+        const response = await fetch("/api/session", {
+          cache: "no-store",
+        }).catch(() => null);
+        if (response?.status === 200) location.reload();
+      }
+
+      setInterval(checkSession, 3000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) checkSession();
+      });
+
+      async function signIn(staySignedIn) {
+        for (const button of buttons) button.disabled = true;
+        show("Approve the request on your Mac…", false);
+        const answer = await fetch("/api/sign-in", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ staySignedIn }),
+        })
+          .then((response) => response.json())
+          .catch(() => ({
+            error:
+              "SimAgentation isn’t running. Start it, then reload this page.",
+          }));
+        if (answer.ok) return location.reload();
+        show(answer.error, true);
+        for (const button of buttons) button.disabled = false;
+      }
+
+      document
+        .getElementById("stay")
+        .addEventListener("click", () => signIn(true));
+      document
+        .getElementById("guest")
+        .addEventListener("click", () => signIn(false));
+
+      fetch("/api/sign-in")
+        .then((response) => response.json())
+        .then(({ browser, problem }) => {
+          if (browser) {
+            document.getElementById("intro").textContent =
+              `Approve once with Touch ID or your Mac’s password. After that, ${browser} stays signed in on this Mac.`;
+          } else {
+            document.getElementById("intro").hidden = true;
+            document.getElementById("actions").hidden = true;
+            show(problem, true);
+          }
+        })
+        .catch(() => {});
+    </script>
+  </body>
+</html>

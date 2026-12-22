@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { ui, start, onWindowKey, fitPanels } from './lib/app.svelte.js';
+  import { watchSignIn } from './lib/signIn.svelte.js';
   import { attachGlass } from './lib/glass.js';
   import Sidebar from './components/Sidebar.svelte';
   import Header from './components/Header.svelte';
@@ -18,6 +19,7 @@
   onMount(() => {
     start();
     attachGlass();
+    return watchSignIn();
   });
 </script>
 

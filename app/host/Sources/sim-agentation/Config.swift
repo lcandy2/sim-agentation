@@ -41,6 +41,12 @@ enum Config {
         .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
         .filter { $0.hasPrefix("http://") || $0.hasPrefix("https://") }
 
+    static let savedBrowsersDirectory: String = Path.join(
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? Path.join(homeDirectory, "Library/Application Support"),
+        "sim-agentation/browsers"
+    )
+
     /// SimAgentationPlus, the optional in-app SDK.
     static let sdkURL: String = env("SIM_AGENTATION_SDK_URL") ?? "http://127.0.0.1:38471"
 

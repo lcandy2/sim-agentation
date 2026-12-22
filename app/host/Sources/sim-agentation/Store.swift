@@ -14,7 +14,7 @@ final class Store: @unchecked Sendable {
 
     private let lock = NSLock()
     private var annotations: [JSONObject] = []
-    private var restoredAwaitSignIn = false
+    private var restoredAwaitReview = false
     private var addedSinceStart: Set<String> = []
     private var version = 0
     private var waiters: [UUID: (CheckedContinuation<Void, Never>, Task<Void, Never>?)] = [:]
@@ -25,25 +25,29 @@ final class Store: @unchecked Sendable {
         images = Path.join(home, "images")
         try? FileManager.default.createDirectory(atPath: images, withIntermediateDirectories: true)
         annotations = load()
-        restoredAwaitSignIn = !annotations.isEmpty
+        restoredAwaitReview = !annotations.isEmpty
     }
 
     enum Reader { case page, agent }
 
-    struct AwaitingSignIn: Error, CustomStringConvertible {
-        let description = "Annotations from before the host restarted are waiting for the user to sign in to the page again."
+    struct AwaitingReview: Error, CustomStringConvertible {
+        let description = "Annotations from before the host restarted are waiting for the user to choose Send to Agent on the page."
+    }
+
+    var awaitingReview: Int {
+        locked { restoredAwaitReview ? annotations.count { !canRead($0, as: .agent) } : 0 }
     }
 
     func releaseRestored() {
         locked {
-            guard restoredAwaitSignIn else { return }
-            restoredAwaitSignIn = false
+            guard restoredAwaitReview else { return }
+            restoredAwaitReview = false
             announceChange()
         }
     }
 
     private func canRead(_ annotation: JSONObject, as reader: Reader) -> Bool {
-        guard reader == .agent, restoredAwaitSignIn else { return true }
+        guard reader == .agent, restoredAwaitReview else { return true }
         guard let id = annotation["id"]?.stringValue else { return false }
         return addedSinceStart.contains(id)
     }
@@ -107,7 +111,7 @@ final class Store: @unchecked Sendable {
                 return list.filter { JS.same($0["status"]?.stringValue, status) }
             }
             let found = matching(readable(by: reader))
-            if found.isEmpty, !matching(annotations).isEmpty { throw AwaitingSignIn() }
+            if found.isEmpty, !matching(annotations).isEmpty { throw AwaitingReview() }
             return found
         }
     }

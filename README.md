@@ -65,7 +65,13 @@ pnpm start    # app/host/.build/debug/sim-agentation serve --open
 
 `app/scripts/package.sh` builds the release tarball the formula and the plugins install. To release, run the Release workflow in the Actions tab with the new version: it sets the version everywhere, publishes the release, and points the Homebrew formula at it; the plugins follow from main.
 
-The page opens on http://localhost:38470. Run `sim-agentation pair` in your terminal and enter the displayed password in the browser with the username `sim-agentation`. For a source build, run `app/host/.build/debug/sim-agentation pair`. Pair again after restarting the host. Once signed in, pick a simulator on the left. A simulator that is shut down shows a **Start** button.
+The page opens on http://localhost:38470. The first time, click **Keep me signed in** and approve with Touch ID or your Mac's password. That browser then stays signed in on this Mac, through restarts and updates, on any port. **Just this time** signs in a guest until the host restarts. Once signed in, pick a simulator on the left. A simulator that is shut down shows a **Start** button.
+
+To sign out, use **Sign Out** in the inspector's info tab, or run `sim-agentation sign-out` to forget every browser you've kept signed in.
+
+Safari, Chrome and other Chromium browsers can stay signed in. In any other browser, and on Linux, sign in with a password: run `sim-agentation pair` in your terminal (`app/host/.build/debug/sim-agentation pair` for a source build) and enter the password it shows with the username `sim-agentation`. The password changes when the host restarts.
+
+After a restart, annotations saved earlier wait on the page until you click **Send to Agent**, so your agent only acts on notes you've checked.
 
 > [!TIP]
 > While `pnpm start` runs, `pnpm dev` adds hot reload: the page on 38470 loads the UI from the Vite dev server on 38472, so edits show up without a reload.
@@ -106,20 +112,20 @@ Rotated devices work too, and the screenshots go to the agent upright. Click **C
 
 ### Shortcuts
 
-| Keys | What they do |
-|---|---|
-| ⇧⌘D | Design Mode, in and out |
-| `A`, `I` | Design Mode, Interact |
-| ↑ ↓ | The parent element, and back (Design Mode) |
-| `R` | Refresh the frozen screen (Design Mode) |
-| ↩ | Add the note (⇧↩: a new line) |
-| Esc | Drop the selection, then leave Design Mode |
-| `S` | Compare the SDK's view tree with the pixel fallback |
-| ⌘S, ⌘R, ⌃⌘C | Save, record or copy the screen |
-| ⇧⌘H, ⌘L | Home, lock |
-| ⌘← ⌘→ | Rotate left, right |
-| ⌘↑ ⌘↓ | Volume up, down |
-| ⌘=, ⌘-, ⌘4 | Zoom in, out, fit |
+| Keys        | What they do                                        |
+| ----------- | --------------------------------------------------- |
+| ⇧⌘D         | Design Mode, in and out                             |
+| `A`, `I`    | Design Mode, Interact                               |
+| ↑ ↓         | The parent element, and back (Design Mode)          |
+| `R`         | Refresh the frozen screen (Design Mode)             |
+| ↩           | Add the note (⇧↩: a new line)                       |
+| Esc         | Drop the selection, then leave Design Mode          |
+| `S`         | Compare the SDK's view tree with the pixel fallback |
+| ⌘S, ⌘R, ⌃⌘C | Save, record or copy the screen                     |
+| ⇧⌘H, ⌘L     | Home, lock                                          |
+| ⌘← ⌘→       | Rotate left, right                                  |
+| ⌘↑ ⌘↓       | Volume up, down                                     |
+| ⌘=, ⌘-, ⌘4  | Zoom in, out, fit                                   |
 
 The rest of Simulator.app's shortcuts (shake, appearance, text size, Face ID) work too; **…** lists them all.
 
@@ -198,15 +204,15 @@ If several sessions get the same annotation, the first to acknowledge it takes i
 
 ### Tools
 
-| Tool | What it does |
-|---|---|
-| `sim_get_pending` | Pending annotations, with element info and screenshot paths |
-| `sim_get_all` | All annotations, finished ones included |
-| `sim_watch` | Waits until you add an annotation, then returns the pending list |
-| `sim_acknowledge` | Marks one as in progress, for this session alone |
-| `sim_resolve` | Marks one as fixed, with a summary |
-| `sim_dismiss` | Declines one, with the reason |
-| `sim_reply` | Posts a message on one |
+| Tool              | What it does                                                     |
+| ----------------- | ---------------------------------------------------------------- |
+| `sim_get_pending` | Pending annotations, with element info and screenshot paths      |
+| `sim_get_all`     | All annotations, finished ones included                          |
+| `sim_watch`       | Waits until you add an annotation, then returns the pending list |
+| `sim_acknowledge` | Marks one as in progress, for this session alone                 |
+| `sim_resolve`     | Marks one as fixed, with a summary                               |
+| `sim_dismiss`     | Declines one, with the reason                                    |
+| `sim_reply`       | Posts a message on one                                           |
 
 Status changes and replies show up in the browser's inspector.
 
@@ -246,18 +252,18 @@ When the app in front has the SDK, parents come from the real view and layer tre
 
 ## Configuration
 
-| Variable | Default |
-|---|---|
-| `SIM_AGENTATION_PORT` | `38470` |
-| `SIM_AGENTATION_HOME` | `sim-agentation` in the temporary directory: annotations and their screenshots, kept through a restart of the host but not of the Mac |
-| `SIM_AGENTATION_WEB` | the repo's `app/web/` directory (the UI) |
-| `SIM_AGENTATION_SDK_URL` | `http://127.0.0.1:38471` |
-| `SIM_AGENTATION_ORIGINS` | none: more origins the page may load from, comma separated, for a reverse proxy |
-| `AGENT_SIM` | `agent-sim` on the `PATH` (Linux) |
-| `X86SIM_DATA` | `~/.local/share/x86sim`, where x86Sim keeps its phones (Linux) |
-| `SIM_AGENTATION_TURBOJPEG` | `libturbojpeg.so.0` from the system's library path (Linux) |
-| `SIM_AGENTATION_VAAPI` | `1`; `0` encodes video on the CPU (Linux) |
-| `SIM_AGENTATION_VAAPI_DEVICE` | the first render node, such as `/dev/dri/renderD128` (Linux) |
+| Variable                      | Default                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `SIM_AGENTATION_PORT`         | `38470`                                                                                                                               |
+| `SIM_AGENTATION_HOME`         | `sim-agentation` in the temporary directory: annotations and their screenshots, kept through a restart of the host but not of the Mac |
+| `SIM_AGENTATION_WEB`          | the repo's `app/web/` directory (the UI)                                                                                              |
+| `SIM_AGENTATION_SDK_URL`      | `http://127.0.0.1:38471`                                                                                                              |
+| `SIM_AGENTATION_ORIGINS`      | none: more origins the page may load from, comma separated, for a reverse proxy                                                       |
+| `AGENT_SIM`                   | `agent-sim` on the `PATH` (Linux)                                                                                                     |
+| `X86SIM_DATA`                 | `~/.local/share/x86sim`, where x86Sim keeps its phones (Linux)                                                                        |
+| `SIM_AGENTATION_TURBOJPEG`    | `libturbojpeg.so.0` from the system's library path (Linux)                                                                            |
+| `SIM_AGENTATION_VAAPI`        | `1`; `0` encodes video on the CPU (Linux)                                                                                             |
+| `SIM_AGENTATION_VAAPI_DEVICE` | the first render node, such as `/dev/dri/renderD128` (Linux)                                                                          |
 
 Rendered device chrome is cached in `~/Library/Caches/sim-agentation` (`~/.cache/sim-agentation` on Linux).
 
@@ -265,16 +271,16 @@ Rendered device chrome is cached in `~/Library/Caches/sim-agentation` (`~/.cache
 
 One Swift binary, built from `app/host/`, runs everything. It serves the page and its API from `app/web/dist`, speaks MCP, and drives the simulator through a native bridge that streams the screen, sends input and reads the accessibility tree.
 
-| Path | What's there |
-|---|---|
-| [`app/host/Sources/sim-agentation`](app/host/Sources/sim-agentation) | The server, the MCP server, stream sessions, iPhone Duo and its 3D scene |
-| [`app/host/Sources/SimBridge`](app/host/Sources/SimBridge) | The simulator bridge: screen capture, encoding, input, accessibility |
+| Path                                                                                                                                                     | What's there                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [`app/host/Sources/sim-agentation`](app/host/Sources/sim-agentation)                                                                                     | The server, the MCP server, stream sessions, iPhone Duo and its 3D scene             |
+| [`app/host/Sources/SimBridge`](app/host/Sources/SimBridge)                                                                                               | The simulator bridge: screen capture, encoding, input, accessibility                 |
 | [`app/host/Sources/SimBridge/Linux`](app/host/Sources/SimBridge/Linux), [`app/host/Sources/sim-agentation/Linux`](app/host/Sources/sim-agentation/Linux) | The same types over x86Sim phones, built in place of the macOS-only sources on Linux |
-| [`app/host/Guest/HingeControl`](app/host/Guest/HingeControl) | The helper that runs inside the simulator for iPhone Duo |
-| [`app/web/src`](app/web/src) | The Svelte UI, built by Vite into `app/web/dist` |
-| [`Sources/SimAgentationPlus`](Sources/SimAgentationPlus) | The optional in-app SDK, packaged by the root [`Package.swift`](Package.swift) |
-| [`assets/examples/DemoApp`](assets/examples/DemoApp) | A sample app that uses the SDK |
-| [`skills`](skills) | Agent skills for working through annotations and for adding the SDK |
+| [`app/host/Guest/HingeControl`](app/host/Guest/HingeControl)                                                                                             | The helper that runs inside the simulator for iPhone Duo                             |
+| [`app/web/src`](app/web/src)                                                                                                                             | The Svelte UI, built by Vite into `app/web/dist`                                     |
+| [`Sources/SimAgentationPlus`](Sources/SimAgentationPlus)                                                                                                 | The optional in-app SDK, packaged by the root [`Package.swift`](Package.swift)       |
+| [`assets/examples/DemoApp`](assets/examples/DemoApp)                                                                                                     | A sample app that uses the SDK                                                       |
+| [`skills`](skills)                                                                                                                                       | Agent skills for working through annotations and for adding the SDK                  |
 
 Without `pnpm dev`, the page runs `app/web/dist`; `pnpm build` or `pnpm watch` refreshes it. The dev server leaves a token for the host to pass the page, and the page loads from it only when they match, so nothing else on port 38472 can.
 

@@ -165,6 +165,20 @@ final class Connection: @unchecked Sendable {
         }
     }
 
+    var peerPort: UInt16? {
+        var address = sockaddr_storage()
+        var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        return withUnsafeMutablePointer(to: &address) { storage in
+            let found = storage.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+            guard found == 0 else { return nil }
+            switch Int32(storage.pointee.ss_family) {
+            case AF_INET: return storage.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) }
+            case AF_INET6: return storage.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin6_port) }
+            default: return nil
+            }
+        }
+    }
+
     /// Bytes in the kernel's send buffer: not sent yet, or sent and not yet
     /// acknowledged by the peer. On a connection slower than the stream it
     /// grows; on this Mac it drains as fast as it fills.

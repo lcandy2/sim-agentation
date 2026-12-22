@@ -63,7 +63,8 @@ case "serve":
     let dist = Config.webDirectory.map { Path.join($0, "dist") }
     let app = AppServer(
         port: port, store: store, chrome: ChromeService(cache: Path.join(Config.cacheDirectory, "chrome")),
-        dist: dist, browserAccess: browserAccess, pairing: PairingApproval(owner: local.owner)
+        dist: dist, browserAccess: browserAccess, pairing: PairingApproval(owner: local.owner),
+        savedBrowsers: Config.savedBrowsersDirectory
     )
     let server = HTTPServer(local: local) { request, privatePeer in
         await app.handle(request, privatePeer: privatePeer)
@@ -79,7 +80,9 @@ case "serve":
         FileHandle.standardError.write(Data("sim-agentation: the UI isn't built; run `pnpm build` in the repo\n".utf8))
     }
     FileHandle.standardError.write(Data("sim-agentation: http://localhost:\(port)  (data in \(store.home))\n".utf8))
+    #if os(Linux)
     FileHandle.standardError.write(Data("To sign in as sim-agentation, run \(Config.pairCommand(port: port))\n".utf8))
+    #endif
     if arguments.contains("--open") {
         let open = Process()
         #if os(Linux)
@@ -109,6 +112,16 @@ case "pair":
         fail("sim-agentation: could not get a password from the local host (\(error))")
     }
 
+#if os(macOS)
+case "sign-out":
+    do {
+        try BrowserSessions.signOutEverywhere(directory: Config.savedBrowsersDirectory)
+        print("Every saved browser is signed out.")
+    } catch {
+        fail("sim-agentation: could not sign out the saved browsers (\(error))")
+    }
+#endif
+
 case "mcp":
     await MCPServer(local: localAccess()).run()
     exit(0)
@@ -121,6 +134,7 @@ default:
     Usage:
       sim-agentation serve [--port N] [--open]   Start the browser UI on http://localhost:\(Config.defaultPort)
       sim-agentation pair [--port N]             Show the password for the running host
+      sim-agentation sign-out                    Sign out every browser that stays signed in (Mac)
       sim-agentation mcp                         Run the MCP server over stdio (for Claude Code, Codex, …)
       sim-agentation version                     Print the version
     """)

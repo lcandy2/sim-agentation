@@ -16,6 +16,16 @@ final class MCPServer: @unchecked Sendable {
     // Newest first. This server only uses tools, which work the same in all of them.
     static let protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
+    private static func signInHelp(port: UInt16) -> String {
+        let password = "runs \(Config.pairCommand(port: port)) in their own terminal and enters the username sim-agentation with the password it shows."
+        #if os(macOS)
+        return "The first time, the user clicks Keep me signed in on that page and approves with Touch ID or their Mac's password; that browser then stays signed in. "
+            + "If the page doesn't recognize their browser, they choose Use a password instead: the user " + password
+        #else
+        return "To sign in to that page, the user " + password
+        #endif
+    }
+
     init(local: LocalAccess) {
         self.local = local
         port = local.port
@@ -108,7 +118,7 @@ final class MCPServer: @unchecked Sendable {
                     "instructions": .string(
                         "The user annotates a running iOS simulator in the browser (http://localhost:\(port)). "
                             + "Fetch annotations with sim_get_pending, Read the screenshot paths to see the UI, find the SwiftUI/UIKit code, fix it, then sim_resolve. "
-                            + "To sign in to that page, the user runs \(Config.pairCommand(port: port)) in their own terminal and enters the username sim-agentation with the password it shows."
+                            + Self.signInHelp(port: port)
                             + (claude
                                 ? " With channels on, each annotation the user sends also arrives on its own as a <channel source=\"sim-agentation\" annotation_id=\"…\"> event: "
                                     + "call sim_acknowledge with that id before starting, and if it says another session has it, leave it."

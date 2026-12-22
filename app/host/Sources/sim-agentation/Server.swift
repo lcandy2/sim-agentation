@@ -23,6 +23,9 @@ final class AppServer: @unchecked Sendable {
     private let localOrigins: Set<String>
     private let browserAccess: BrowserAccess
     private let pairing: PairingApproval
+    #if os(macOS)
+    private let signIn: BrowserSignIn
+    #endif
 
     /// Screenshots and recordings saved to the Desktop, by id: only these can be revealed.
     private var savedFiles: [String: String] = [:]
@@ -32,13 +35,18 @@ final class AppServer: @unchecked Sendable {
     private var appearances: [String: String] = [:]
     #endif
 
-    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?, browserAccess: BrowserAccess, pairing: PairingApproval) {
+    init(port: UInt16, store: Store, chrome: ChromeService, dist: String?, browserAccess: BrowserAccess, pairing: PairingApproval, savedBrowsers: String) {
         self.port = port
         self.store = store
         self.chrome = chrome
         self.dist = dist
         self.browserAccess = browserAccess
         self.pairing = pairing
+        #if os(macOS)
+        signIn = BrowserSignIn(
+            sessions: BrowserSessions(directory: savedBrowsers, now: { Date() }), inspector: BrowserInspector(serverPort: port), approval: pairing
+        )
+        #endif
         let loopback = ["localhost:\(port)", "127.0.0.1:\(port)", "[::1]:\(port)"]
         let extra = Config.extraOrigins
         let extraHosts = extra.compactMap { origin -> String? in
@@ -93,6 +101,9 @@ final class AppServer: @unchecked Sendable {
         if let origin = req.header("origin"), !origin.isEmpty, !localOrigins.contains(origin) {
             return Self.text("forbidden origin", status: 403)
         }
+        if let site = req.header("sec-fetch-site"), site == "same-site" || site == "cross-site", req.header("sec-fetch-mode") != "navigate" {
+            return Self.text("forbidden origin", status: 403)
+        }
         let writes = req.method == "POST" || req.method == "PATCH"
         if writes && !(req.header("content-type")?.hasPrefix("application/json") ?? false) {
             return Self.text("expected application/json", status: 415)
@@ -113,10 +124,18 @@ final class AppServer: @unchecked Sendable {
         if privatePeer {
             guard Self.privateChannelServes(req.method, parts) else { return .respond(Self.notFound) }
             if path == "/pair" { return .respond(await pair()) }
-        } else if !streamAuthorized && !browserAccess.allows(req.header("authorization")) {
-            return .respond(BrowserAccess.challenge(pairCommand: Config.pairCommand(port: port)))
+        } else if !streamAuthorized {
+            if let answer = await signInAnswer(req) { return .respond(answer) }
         }
         let reader: Store.Reader = privatePeer ? .agent : .page
+
+        if path == "/api/annotations/restored" && req.method == "GET" {
+            return .respond(Self.json(JSONObject(["awaiting": .number(Double(store.awaitingReview))])))
+        }
+        if path == "/api/annotations/restored" && req.method == "POST" {
+            store.releaseRestored()
+            return .respond(Self.json(JSONObject(["ok": .bool(true)])))
+        }
 
         if path == "/api/stream-access" && req.method == "GET" {
             return .respond(Response(
@@ -129,7 +148,7 @@ final class AppServer: @unchecked Sendable {
             let fresh = ["Cache-Control": "no-store"]
             // The Vite build of web/.
             if let dist {
-                if path == "/" || path == "/index.html" { return .respond(await Self.file(Path.join(dist, "index.html"), fresh)) }
+                if path == "/" || path == "/index.html" { return .respond(await Self.file(Path.join(dist, "index.html"), fresh.merging(["Content-Security-Policy": "frame-ancestors 'self'"]) { _, new in new })) }
                 if part(0) == "assets" && parts.count >= 2 {
                     guard let relative = Self.safeRelativePath(parts.dropFirst()) else { return .respond(Self.notFound) }
                     return .respond(await Self.file(Path.join(dist, "assets", relative), fresh))
@@ -256,7 +275,6 @@ final class AppServer: @unchecked Sendable {
             }
             if path == "/api/sdk" { return .respond(await sdkSnapshot()) }
             if path == "/api/annotations" && req.method == "GET" {
-                if reader == .page { store.releaseRestored() }
                 let list = try store.list(status: req.queryValue("status"), for: reader)
                 return .respond(Self.json(.array(list.map(JSON.object))))
             }
@@ -321,7 +339,7 @@ final class AppServer: @unchecked Sendable {
             return .respond(Self.notFound)
         } catch {
             let bad = error is BadRequest || error is BodySyntaxError
-            return .respond(Self.json(JSONObject(["error": .string(Self.message(error))]), status: error is Store.Taken || error is Store.AwaitingSignIn ? 409 : bad ? 400 : 500))
+            return .respond(Self.json(JSONObject(["error": .string(Self.message(error))]), status: error is Store.Taken || error is Store.AwaitingReview ? 409 : bad ? 400 : 500))
         }
     }
 
@@ -336,8 +354,40 @@ final class AppServer: @unchecked Sendable {
         }
     }
 
+    private func signInAnswer(_ req: Request) async -> Response? {
+        let knowsPassword = browserAccess.allows(req.header("authorization"))
+        if knowsPassword && req.path == "/api/session" && req.method == "GET" {
+            return Self.json(JSONObject(["kind": .string("password"), "browser": .null]))
+        }
+        let challenge = BrowserAccess.challenge(pairCommand: Config.pairCommand(port: port))
+        #if os(macOS)
+        if req.path == "/password" {
+            return knowsPassword ? Response(status: 303, headers: ["Location": "/", "Cache-Control": "no-store"], body: Data()) : challenge
+        }
+        if req.path == "/api/sign-in" { return req.method == "POST" ? await signIn.signIn(req) : await signIn.options(for: req) }
+
+        let session = knowsPassword ? nil : await signIn.session(for: req)
+        if req.path == "/api/session" && req.method == "GET", let session {
+            return Self.json(JSONObject(["kind": .string(session.kind.rawValue), "browser": .string(session.browser.name)]))
+        }
+        if req.path == "/api/session" && req.method == "DELETE", session != nil {
+            do { return try await signIn.signOut(req) } catch { return Self.text(Self.message(error), status: 500) }
+        }
+        if knowsPassword || session != nil { return nil }
+
+        guard req.header("sec-fetch-mode") != nil else { return challenge }
+        guard req.header("sec-fetch-dest") == "document", let dist else { return Self.text("signed out", status: 401) }
+        var page = await Self.file(Path.join(dist, "sign-in.html"), ["Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"])
+        guard page.status == 200 else { return challenge }
+        page.status = 401
+        return page
+        #else
+        return knowsPassword ? nil : challenge
+        #endif
+    }
+
     private func pair() async -> Response {
-        switch await pairing.request() {
+        switch await pairing.request(reason: "show the password that signs in to its page") {
         case .approved:
             return Response(status: 200, headers: ["Cache-Control": "no-store"], body: Data(browserAccess.password.utf8))
         case .declined:

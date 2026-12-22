@@ -1,5 +1,7 @@
 <script>
   import { ui, setStreamChoice, setStreamScale, setStreamBitrate, toggleSdk, BITRATE_STEPS } from '../lib/app.svelte.js';
+  import { signIn, signOut } from '../lib/signIn.svelte.js';
+  import TextButton from './TextButton.svelte';
   import { AUTO_ORDER, FORMATS, HEVC_422, formatLabel } from '../lib/stream.js';
   import { mbps } from '../lib/auto.js';
 
@@ -110,3 +112,16 @@
     </p>
   </div>
 </section>
+
+{#if signIn.session && signIn.session.kind !== 'password'}
+  <section class="settings-group">
+    <h3>Sign-In</h3>
+    <div class="setting">
+      <span>{signIn.session.browser}</span>
+      <TextButton onclick={signOut}>Sign Out</TextButton>
+    </div>
+    <div class="setting-note">
+      <p>{signIn.session.kind === 'saved' ? 'This browser stays signed in on this Mac.' : 'Signed in as a guest until SimAgentation restarts.'}</p>
+    </div>
+  </section>
+{/if}
